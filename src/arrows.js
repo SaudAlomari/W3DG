@@ -6,10 +6,16 @@
 // meets (the ground, scenery, or a person) stops it. In scenery it sticks
 // where it hit and stays a while; in a person it sticks in whichever body
 // part it struck, and moves with them as they flinch and walk away.
+//
+// "People" here are bodies: the player and the NPCs (see combat.js). An
+// arrow never hits whoever shot it, and hurts whoever it hits by its
+// `damage`. Arrows that hit the player don't stay stuck (they'd poke into
+// the first-person camera).
 
 import { arrowMesh, arrowMatrix, ARROW_LEN } from './bow.js';
 import { multiply, translation, rotationY } from './math.js';
 import { transformPoint } from './character.js';
+import { strike } from './combat.js';
 
 export const GRAVITY = 9.8;
 const STEP = 0.08;          // metres between collision checks along the path
@@ -19,14 +25,16 @@ const MAX_STUCK = 40;
 const BURY = 0.12;          // how deep the head sinks in
 const NPC_R = 0.3, NPC_H = 1.78;
 
-// What, if anything, is at world point p? Returns { npc } for a person,
-// { world: true } for scenery or the ground, or null.
-export function pointHit(p, scene, npcs) {
+// What, if anything, is at world point p? Returns { body } for a living
+// person (other than `ignore`), { world: true } for scenery or the ground,
+// or null.
+export function pointHit(p, scene, bodies, ignore = null) {
   const [x, y, z] = p;
   if (y <= 0) return { world: true };
-  for (const npc of npcs) {
-    const s = npc.character.scale;
-    if (y < NPC_H * s && (x - npc.x) ** 2 + (z - npc.z) ** 2 < (NPC_R * s) ** 2) return { npc };
+  for (const b of bodies) {
+    if (b === ignore || !b.alive) continue;
+    const s = b.character.scale;
+    if (y < NPC_H * s && (x - b.x) ** 2 + (z - b.z) ** 2 < (NPC_R * s) ** 2) return { body: b };
   }
   for (const c of scene.colliders) {
     if (y > (c.h ?? Infinity)) continue;
@@ -41,9 +49,9 @@ export function pointHit(p, scene, npcs) {
 
 // March a ray from `from` along unit `dir`; returns the distance to the
 // first hit, or `max`. Used to find what the reticle is over.
-export function rayDistance(from, dir, scene, npcs, start = 0, max = 60) {
+export function rayDistance(from, dir, scene, bodies, start = 0, max = 60, ignore = null) {
   for (let t = start; t < max; t += 0.1) {
-    if (pointHit([from[0] + dir[0] * t, from[1] + dir[1] * t, from[2] + dir[2] * t], scene, npcs)) return t;
+    if (pointHit([from[0] + dir[0] * t, from[1] + dir[1] * t, from[2] + dir[2] * t], scene, bodies, ignore)) return t;
   }
   return max;
 }
@@ -63,16 +71,22 @@ function invertRigid(m) {
 
 export class Arrows {
   constructor() {
-    this.flying = [];  // { p, v, age }
+    this.flying = [];  // { p, v, age, owner, damage }
     this.stuck = [];   // { matrix } or { part, local }, plus age
   }
 
-  // Loose an arrow with its nock at `pos` and velocity `vel`.
-  fire(pos, vel) {
-    this.flying.push({ p: pos.slice(), v: vel.slice(), age: 0 });
+  // Loose an arrow with its nock at `pos` and velocity `vel`, shot by
+  // `owner`, doing `damage` to whoever it hits.
+  fire(pos, vel, owner = null, damage = 0) {
+    this.flying.push({ p: pos.slice(), v: vel.slice(), age: 0, owner, damage });
   }
 
-  update(dt, scene, npcs) {
+  // Forget arrows stuck in this character (it's gone).
+  drop(character) {
+    this.stuck = this.stuck.filter((s) => !s.part || !character.parts.includes(s.part));
+  }
+
+  update(dt, scene, bodies) {
     for (const s of this.stuck) s.age += dt;
     this.stuck = this.stuck.filter((s) => s.age < STUCK_TIME).slice(-MAX_STUCK);
 
@@ -88,7 +102,7 @@ export class Arrows {
       const n = Math.max(1, Math.ceil(Math.hypot(...d) / STEP));
       for (let i = 1; i <= n; i++) {
         const q = [old[0] + d[0] * i / n, old[1] + d[1] * i / n, old[2] + d[2] * i / n];
-        const hit = pointHit(q, scene, npcs);
+        const hit = pointHit(q, scene, bodies, a.owner);
         if (hit) {
           this.stick(a, q, hit);
           return false;
@@ -110,11 +124,12 @@ export class Arrows {
     const u = [a.v[0] / len, a.v[1] / len, a.v[2] / len];
     const nock = [q[0] - u[0] * (ARROW_LEN - BURY), q[1] - u[1] * (ARROW_LEN - BURY), q[2] - u[2] * (ARROW_LEN - BURY)];
     const matrix = arrowMatrix(nock, u);
-    if (hit.npc) {
-      const npc = hit.npc;
+    if (hit.body) {
+      const npc = hit.body;
       const h = Math.hypot(u[0], u[2]) || 1;
       const before = npc.heading;
-      npc.hit(u[0] / h, u[2] / h);
+      strike(npc, { amount: a.damage, dx: u[0] / h, dz: u[2] / h, by: a.owner, kind: 'arrow' });
+      if (npc.isPlayer) return;
       // Stick it in the nearest body part, so it rides along with them. The
       // hit turns them to face the shot straight away, so the part's last
       // drawn position is turned the same way before attaching.

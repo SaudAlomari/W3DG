@@ -5,19 +5,25 @@
 //   WASD          move / strafe
 //   Mouse         look (click the screen to capture the mouse, Esc to release)
 //   Arrow keys    fallback: up/down move, left/right turn
-//   Shift         run
+//   Shift         run (costs stamina)
 //   Left click    use the weapon (F does the same). What that means depends
 //                 on the weapon's type: see weapons.js.
 //   Right click   hold to block. While aiming (or firing), cancels that.
-//   Q / wheel     switch weapon (sword, bow, flame glove)
+//   Q / wheel     switch weapon (sword, bow, flame glove, bare hands)
+//
+// The player has health, stamina and mana (see combat.js). Getting hit
+// flashes the screen and staggers you; at 0 health you fall, and after
+// RESPAWN seconds you get up again back at the spawn point.
 
 import { resolveCircle } from './collide.js';
 import { Character, PLAYER_LOOK } from './character.js';
-import { BOW_TIPS, arrowMesh, arrowMatrix, ribbon } from './bow.js';
+import { drawBowString } from './bow.js';
 import { GLOVE_TIP } from './glove.js';
 import { WEAPONS, controlFor } from './weapons.js';
 import { transformPoint } from './character.js';
 import { blobShadow, translationXZ } from './npc.js';
+import { Stats, RUN_COST } from './combat.js';
+import { Flames } from './flames.js';
 
 const EYE_HEIGHT = 1.6;
 const RADIUS = 0.35;        // how close the player's body can get to things
@@ -34,7 +40,7 @@ const BLOCK_SPEED = 0.6;    // walking speed while blocking
 // feet rather than the inside of your collar.
 const FP_BACK = 0.02, FP_BACK_DOWN = 0.16;
 const NO_HEAD = new Set(['head']);
-const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+const RESPAWN = 5;          // seconds from death to getting up again
 
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const approach = (v, target, rate, dt) => v + (target - v) * Math.min(1, rate * dt);
@@ -55,6 +61,17 @@ export class Player {
     this.blockAmt = 0;      // 0..1, eased in and out of the guard pose
     this.nock = null;       // world position of the nocked arrow's end (from draw)
     this.muzzle = null;     // world position fire comes out of (from draw)
+    this.isPlayer = true;
+    this.spawn = spawn;
+    this.stats = new Stats({ health: 100, stamina: 100, mana: 100 });
+    this.power = 1;         // damage multiplier (NPCs hit softer)
+    this.flames = new Flames();
+    this.guardBroken = 0;   // seconds the guard can't come up (see combat.js)
+    this.hurt = 0;          // 0..1 red flash from the last hit
+    this.flinch = 0;        // 0..1 stagger from the last hit
+    this.push = [0, 0];     // knockback, metres per second
+    this.dead = 0;          // seconds since dying (0 while alive)
+    this.fall = 0;          // 0..1 toppling over
     this.equip(WEAPONS[0]);
     this.heading = this.yaw + Math.PI;
     this.walk = 0;          // idle/walk blend
@@ -109,7 +126,7 @@ export class Player {
       this.lastWheel = now;
     }, { passive: false });
     document.addEventListener('mousemove', (e) => {
-      if (document.pointerLockElement !== canvas) return;
+      if (document.pointerLockElement !== canvas || this.dead) return;
       this.yaw -= e.movementX * MOUSE;
       this.pitch -= e.movementY * MOUSE;
       this.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, this.pitch));
@@ -120,6 +137,7 @@ export class Player {
   // weapon's controller. `quiet` lets go without firing (e.g. the window
   // lost focus). Right click cancels any aim, then blocks while held.
   primaryDown() {
+    if (!this.alive) return;
     this.primary = true;
     this.control.down(this);
   }
@@ -130,6 +148,7 @@ export class Player {
   }
 
   secondaryDown() {
+    if (!this.alive) return;
     this.secondary = true;
     this.control.cancel(this);
   }
@@ -143,7 +162,39 @@ export class Player {
     this.weapon = def;
     this.control = controlFor(def);
     this.control.cancelled = this.primary; // don't start aiming on a held button
-    this.character.hold(def.mesh(), def.hand);
+    this.character.hold(def.mesh ? def.mesh() : null, def.hand);
+  }
+
+  get alive() { return this.stats.alive; }
+
+  // A blow landed (see combat.js strike): flash, stagger, get knocked back.
+  onHit(hit) {
+    const k = hit.blocked ? 0.3 : 1;
+    this.hurt = Math.max(this.hurt, hit.amount > 0 ? 0.35 + Math.min(0.5, hit.amount / 40) : 0.15);
+    this.flinch = Math.max(this.flinch, (hit.kind === 'flame' ? 0.5 : 0.9) * k);
+    this.push = [hit.dx * 2.6 * k, hit.dz * 2.6 * k];
+    if (!this.alive) this.die();
+  }
+
+  die() {
+    this.dead = 0.001;
+    this.primaryUp(true);
+    this.secondary = false;
+    this.equip(this.weapon); // drop any swing or aim in progress
+  }
+
+  respawn() {
+    this.stats.reset();
+    this.dead = 0;
+    this.fall = 0;
+    this.flinch = 0;
+    this.hurt = 0;
+    this.push = [0, 0];
+    this.x = this.spawn.x;
+    this.z = this.spawn.z;
+    this.yaw = this.spawn.yaw;
+    this.pitch = 0;
+    this.heading = this.yaw + Math.PI;
   }
 
   // Read-outs of the weapon's state, for main.js and the HUD.
@@ -156,7 +207,7 @@ export class Player {
   get aimView() { return this.control.aimView; }
 
   get blocking() {
-    return this.secondary && !this.aiming;
+    return this.secondary && !this.aiming && this.guardBroken <= 0 && this.alive;
   }
 
   get locked() {
@@ -164,14 +215,32 @@ export class Player {
   }
 
   update(dt, colliders) {
-    const k = this.keys;
+    const k = this.alive ? this.keys : new Set();
     this.time += dt;
+    this.stats.update(dt);
+    this.guardBroken = Math.max(0, this.guardBroken - dt);
+    this.hurt = Math.max(0, this.hurt - dt * 1.6);
     this.control.update(dt, this);
     this.blockAmt = approach(this.blockAmt, this.blocking ? 1 : 0, 14, dt);
+    if (this.dead) {
+      this.dead += dt;
+      this.fall = Math.min(1, this.fall + dt * 1.6);
+      if (this.view === 'first') this.pitch = approach(this.pitch, 1.1, 2.5, dt);
+      if (this.dead > RESPAWN) this.respawn();
+    }
 
     const ox = this.x, oz = this.z;
+    // Knocked back by a hit.
+    if (this.flinch > 0) {
+      this.x += this.push[0] * dt;
+      this.z += this.push[1] * dt;
+      this.push[0] = approach(this.push[0], 0, 7, dt);
+      this.push[1] = approach(this.push[1], 0, 7, dt);
+      this.flinch = Math.max(0, this.flinch - dt * 2.5);
+      this.resolve(colliders);
+    }
     const slowed = this.aiming ? this.control.speed : this.blocking ? BLOCK_SPEED : 1;
-    const running = (k.has('ShiftLeft') || k.has('ShiftRight')) && slowed === 1;
+    const running = (k.has('ShiftLeft') || k.has('ShiftRight')) && slowed === 1 && this.stats.can('stamina');
     if (k.has('ArrowLeft')) this.yaw += TURN * dt;
     if (k.has('ArrowRight')) this.yaw -= TURN * dt;
 
@@ -197,6 +266,7 @@ export class Player {
         this.resolve(colliders);
       }
       this.bob += Math.hypot(dx, dz) * 2.8; // phase advances with distance walked
+      if (running) this.stats.drain('stamina', RUN_COST * dt);
       // Free third person: the body turns to face the way it's moving.
       if (this.view === 'free') this.turnBody(Math.atan2(dx, dz), dt);
     } else {
@@ -208,7 +278,8 @@ export class Player {
     // free view swings the body round instead of popping. Free view: the body
     // keeps whatever way it faces, swings included (they go where you face,
     // not where the camera points).
-    if (this.view === 'first') this.heading = wrap(this.yaw + Math.PI);
+    if (this.dead) { /* lie where you fell */ }
+    else if (this.view === 'first') this.heading = wrap(this.yaw + Math.PI);
     else if (this.view === 'shoulder') this.turnBody(this.yaw + Math.PI, dt * 3);
 
     // Animation, driven by distance actually covered so feet don't slide
@@ -240,6 +311,7 @@ export class Player {
       headYaw: this.headYaw, headPitch: -this.pitch * 0.45, seed: PLAYER_LOOK.seed,
       attack: this.attack, weapon: this.weapon.pose, block: this.blockAmt,
       aim: this.aimAmt, draw: this.drawAmt, fire: this.control.heat, aimPitch: this.pitch,
+      side: this.control.side, flinch: this.flinch * 0.7, fall: this.fall,
     });
     // First person: swing the bow arm a little further left, so the bow
     // sits beside the reticle instead of over it.
@@ -258,31 +330,8 @@ export class Player {
     const back = firstPerson * (FP_BACK + FP_BACK_DOWN * down * down * down + lean);
     const bx = this.x - Math.sin(this.heading) * back, bz = this.z - Math.cos(this.heading) * back;
     this.character.draw(renderer, bx, bz, this.heading, 0, hideHead ? NO_HEAD : null);
-    if (this.weapon.strung) this.drawString(renderer, eye ?? this.eye());
+    if (this.weapon.strung) this.nock = drawBowString(renderer, this.character, this.control, eye ?? this.eye());
     this.muzzle = this.weapon.beam ? transformPoint(this.character.joint.held.world, GLOVE_TIP) : null;
-  }
-
-  // The bowstring runs tip to nock to tip. While aiming the nock is in the
-  // right hand, so the string follows it back as you draw; otherwise it
-  // rests straight between the tips. A nocked arrow rides on it.
-  drawString(renderer, eye) {
-    const bow = this.character.joint.held.world;
-    const top = transformPoint(bow, BOW_TIPS[0]), bottom = transformPoint(bow, BOW_TIPS[1]);
-    const rest = transformPoint(bow, [0, 0, BOW_TIPS[0][2]]);
-    const grip = transformPoint(bow, [0, 0.04, 0.01]);
-    const nocked = this.control.loaded;
-    let nock = rest;
-    if (nocked) {
-      const hand = this.character.handR();
-      const t = Math.min(1, this.aimAmt * 1.3);
-      nock = rest.map((v, i) => v + (hand[i] - v) * t);
-    }
-    this.nock = nock;
-    renderer.drawMesh(ribbon([top, nock, bottom], eye), IDENTITY);
-    if (nocked) {
-      const dir = [grip[0] - nock[0], grip[1] - nock[1], grip[2] - nock[2]];
-      renderer.drawMesh(arrowMesh(), arrowMatrix(nock, dir));
-    }
   }
 
   // Push the player out of anything it overlaps (see collide.js).
@@ -292,8 +341,16 @@ export class Player {
 
   // Head position. `thirdBlend` (0..1) fades out the head bob, which only
   // makes sense when looking out of your own eyes.
+  // Dead: the head goes down and back with the body as you topple (in
+  // first person you end up on your back, looking up into the fog).
   eye(thirdBlend = 0) {
-    return [this.x, EYE_HEIGHT + Math.sin(this.bob) * 0.035 * (1 - thirdBlend), this.z];
+    const e = this.fall * this.fall * (1 - thirdBlend);
+    const back = 0.75 * e;
+    return [
+      this.x - Math.sin(this.heading) * back,
+      EYE_HEIGHT - (EYE_HEIGHT - 0.25) * e + Math.sin(this.bob) * 0.035 * (1 - thirdBlend),
+      this.z - Math.cos(this.heading) * back,
+    ];
   }
 
   forward() {

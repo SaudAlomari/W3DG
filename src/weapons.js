@@ -4,8 +4,10 @@
 // hand, which set of arm poses) plus its `type`, which decides how it
 // answers the mouse:
 //
-//   melee   (sword)   Left click swings. Click again late in a swing to
-//                     chain the next one.
+//   melee   (sword, bare hands)
+//                     Left click swings (or punches, left and right in
+//                     turn). Click again late in a swing to chain the next.
+//                     Each swing costs stamina; winded, you can't swing.
 //   single  (bow)     Hold left click to raise and aim; the longer you hold,
 //                     the more power. Releasing shoots one projectile.
 //   rapid   (flame glove)
@@ -14,6 +16,7 @@
 //                     press again within TAP_WINDOW (0.15 s) and it starts
 //                     firing, and keeps firing until left click is released
 //                     or right click is pressed. Aim stays up while firing.
+//                     Firing burns mana; run dry and the flame cuts out.
 //
 // For every type, right click cancels an aim (or the firing) and, while
 // held, blocks.
@@ -24,9 +27,14 @@
 // (a fireball glove would be type 'single' with its own projectile). A new
 // type is a new controller class with the same methods.
 //
+// Damage (see combat.js): melee `damage` per hit; bow `damage` at no draw
+// up to `fullDamage` at full draw; flame glove `damage` per burn tick (every
+// BURN_EVERY in flames.js, so about 31 a second). NPCs deal 60% of these.
+//
 // What the controllers expose, read by the player and main.js:
 //   attack   melee swing progress 0..1, or -1
 //   struck   true on the frame a melee swing connects
+//   side     which hand the current punch is thrown with (0 right, 1 left)
 //   aiming   weapon raised and aimed (the button is held)
 //   aimAmt   0..1 how far the weapon is raised (animated)
 //   charge   0..1 how far a single-shot weapon is drawn
@@ -40,7 +48,6 @@
 import { swordMesh } from './sword.js';
 import { bowMesh } from './bow.js';
 import { gloveMesh } from './glove.js';
-import { SWING_HIT } from './character.js';
 
 export const TAP_WINDOW = 0.15; // seconds: release-then-press quicker than this starts rapid fire
 
@@ -48,8 +55,11 @@ export const WEAPONS = [
   {
     id: 'sword', name: 'sword', type: 'melee', hand: 'R', mesh: swordMesh, pose: 'sword',
     swingTime: 0.6,   // seconds per swing
+    hitAt: 0.45,      // point in the swing where the blade cuts (0..1)
     reach: 1.9,       // metres in front that a swing hits
     arc: 1.1,         // radians either side of straight ahead
+    damage: 25,
+    stamina: 14,      // per swing
     hint: 'left click / F swing · hold right click to block',
   },
   {
@@ -59,6 +69,7 @@ export const WEAPONS = [
     aimSpeed: 0.5,    // walking speed while aiming
     zoom: 12,         // degrees narrower at full draw
     projectile: 'arrow',
+    damage: 12, fullDamage: 45,
     strung: true,     // draw a bowstring (see Player.drawString)
     hint: 'hold left click to draw, release to shoot · right click cancels a shot, else blocks',
   },
@@ -69,14 +80,28 @@ export const WEAPONS = [
     zoom: 5,
     beam: 'flame',    // what it fires (see flames.js)
     range: 8,         // metres the flame reaches
+    damage: 11,       // per burn tick
+    mana: 20,         // per second of fire
     hint: 'hold left click to aim · release and quickly click again to breathe fire, hold to keep going · right click stops, else blocks',
+  },
+  {
+    // Nothing held: fists. Quick, cheap, weak, short reach.
+    id: 'fists', name: 'bare hands', type: 'melee', hand: 'R', mesh: null, pose: 'fists',
+    swingTime: 0.4,
+    hitAt: 0.4,
+    reach: 1.35,
+    arc: 0.8,
+    damage: 9,
+    stamina: 6,
+    hint: 'left click / F punch · hold right click to block',
   },
 ];
 
 const approach = (v, target, rate, dt) => v + (target - v) * Math.min(1, rate * dt);
 
-// Defaults shared by every type. `p` is the player, for its button state
-// (p.primary = left held, p.secondary = right held).
+// Defaults shared by every type. `p` is whoever holds it (the player or an
+// NPC), for its button state (p.primary = left held, p.secondary = right
+// held) and its stats (p.stats: stamina for swings, mana for fire).
 class Control {
   constructor(def) {
     this.def = def;
@@ -104,22 +129,32 @@ class Melee extends Control {
   constructor(def) {
     super(def);
     this.queued = false; // another swing asked for mid-swing
+    this.side = 1;       // punches alternate hands; the first is a right
+  }
+
+  // Start a swing if there's the stamina for it.
+  swing(p) {
+    if (p.stats && !p.stats.spend('stamina', this.def.stamina)) return false;
+    this.attack = 0;
+    this.side ^= 1;
+    return true;
   }
 
   down(p) {
     if (p.secondary) return;
-    if (this.attack < 0) this.attack = 0;
+    if (this.attack < 0) this.swing(p);
     else if (this.attack > 0.5) this.queued = true;
   }
 
-  update(dt) {
+  update(dt, p) {
     this.struck = false;
     if (this.attack < 0) return;
-    const before = this.attack;
+    const before = this.attack, hitAt = this.def.hitAt;
     this.attack += dt / this.def.swingTime;
-    if (before < SWING_HIT && this.attack >= SWING_HIT) this.struck = true;
+    if (before < hitAt && this.attack >= hitAt) this.struck = true;
     if (this.attack >= 1) {
-      this.attack = this.queued ? 0 : -1;
+      this.attack = -1;
+      if (this.queued) this.swing(p);
       this.queued = false;
     }
   }
@@ -188,7 +223,7 @@ class RapidShot extends Control {
 
   down(p) {
     this.cancelled = false;
-    this.tapped = this.armed && this.sinceUp < TAP_WINDOW && !p.secondary;
+    this.tapped = this.armed && this.sinceUp < TAP_WINDOW && !p.secondary && (p.stats?.can('mana') ?? true);
     this.armed = false;
     // Start right away (not next frame), so even a very quick click
     // counts as an aim that a re-press can follow.
@@ -223,6 +258,8 @@ class RapidShot extends Control {
       this.firing = this.tapped;
       this.tapped = false;
     }
+    // Fire burns mana; when it runs out the flame stops (aim stays up).
+    if (this.firing && p.stats && !p.stats.drain('mana', this.def.mana * dt)) this.firing = false;
     this.linger = Math.max(0, this.linger - dt);
     const up = this.aiming || this.linger > 0;
     this.aimAmt = approach(this.aimAmt, up ? 1 : 0, this.aiming ? 12 : 6, dt);

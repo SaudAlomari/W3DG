@@ -16,18 +16,20 @@
 //          something. They lag the aim a touch, so sweeping leaves a trail.
 //   light  one point light at the glove and one where the flame lands.
 //
-// Anyone the flame touches flinches (npc.hit), at most every BURN_EVERY
-// seconds, so holding the fire on someone keeps them reeling.
+// Anyone the flame touches is burnt (damage, and a flinch) at most every
+// BURN_EVERY seconds, so holding the fire on someone keeps them reeling.
+// Each fire-breather has their own Flames; it never burns its owner.
 
 import { Mesh } from './mesh.js';
 import { Texture, hash, fbm } from './texture.js';
 import { pointHit } from './arrows.js';
+import { strike } from './combat.js';
 
 const SPEED = 13;        // m/s the puffs travel
 const RATE = 75;         // puffs per second while firing
 const SPREAD = 0.05;     // radians of random spread
 const MAX_PUFFS = 420;
-const BURN_EVERY = 0.55; // seconds between flinches for someone in the flame
+const BURN_EVERY = 0.35; // seconds between burns for someone in the flame
 const STEP = 0.08;       // metres between collision checks along the line
 const LIFT = 1.6;        // m/s^2 hot air rises
 
@@ -92,23 +94,27 @@ export class Flames {
     coreTex = coreTex || coreTexture();
     this.puffs = [];     // { p, v, age, life, size, seed, splat }
     this.core = null;    // this frame's line: { from, dir, len, end, hit }
-    this.burnt = new Map(); // npc -> seconds until it can flinch again
+    this.burnt = new Map(); // body -> seconds until it can be burnt again
+    this.owner = null;   // who's breathing it (never burnt by it)
+    this.damage = 0;     // per burn
     this.carry = 0;      // fractional puffs owed from last frame
     this.time = 0;
     this.glow = 0;       // 0..1, fades the lights in and out
   }
 
   // Breathe fire this frame from `from` along unit `dir`, reaching up to
-  // `range` metres.
-  fire(from, dir, range, dt, scene, npcs) {
+  // `range` metres; `owner` breathes it, each burn does `damage`.
+  fire(from, dir, range, dt, scene, bodies, owner, damage) {
+    this.owner = owner;
+    this.damage = damage;
     // The line: march out until it touches something.
     let len = range, hit = null;
     for (let t = STEP; t < range; t += STEP) {
-      hit = pointHit(add(from, dir, t), scene, npcs);
+      hit = pointHit(add(from, dir, t), scene, bodies, owner);
       if (hit) { len = t; break; }
     }
     this.core = { from, dir, len, end: add(from, dir, len), hit };
-    if (hit?.npc) this.burn(hit.npc, dir);
+    if (hit?.body) this.burn(hit.body, dir);
 
     // Puffs.
     this.carry += RATE * dt;
@@ -132,16 +138,16 @@ export class Flames {
     if (this.puffs.length > MAX_PUFFS) this.puffs.splice(0, this.puffs.length - MAX_PUFFS);
   }
 
-  burn(npc, dir) {
-    if ((this.burnt.get(npc) ?? 0) > 0) return;
+  burn(body, dir) {
+    if ((this.burnt.get(body) ?? 0) > 0) return;
     const h = Math.hypot(dir[0], dir[2]) || 1;
-    npc.hit(dir[0] / h, dir[2] / h);
-    this.burnt.set(npc, BURN_EVERY);
+    strike(body, { amount: this.damage, dx: dir[0] / h, dz: dir[2] / h, by: this.owner, kind: 'flame' });
+    this.burnt.set(body, BURN_EVERY);
   }
 
   // Call once a frame, after any fire(). `firing` false lets the line go
   // out; the puffs already in the air finish their flight.
-  update(dt, scene, npcs, firing) {
+  update(dt, scene, bodies, firing) {
     this.time += dt;
     if (!firing) this.core = null;
     this.glow += ((firing ? 1 : 0) - this.glow) * Math.min(1, dt * (firing ? 18 : 6));
@@ -155,10 +161,10 @@ export class Flames {
       f.v[1] += (LIFT - f.v[1] * drag) * dt;
       const next = add(f.p, f.v, dt);
       if (!f.splat) {
-        const hit = pointHit(next, scene, npcs);
+        const hit = pointHit(next, scene, bodies, this.owner);
         if (hit) {
           // Splash: stop at the surface, spill sideways and up, flare and die.
-          if (hit.npc) this.burn(hit.npc, norm(f.v));
+          if (hit.body) this.burn(hit.body, norm(f.v));
           const sp = Math.hypot(...f.v);
           f.v = [(Math.random() - 0.5) * sp * 0.35, 0.6 + Math.random() * 1.2, (Math.random() - 0.5) * sp * 0.35];
           f.splat = true;

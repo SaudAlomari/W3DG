@@ -71,6 +71,8 @@ export function characterTexture(look) {
   // Hair: streaks running down, from a per-column tint.
   const hairAt = (x, y) => mul(hair, 0.72 + hash(x, 0, seed + 5) * 0.3 + (hash(x, y >> 2, seed + 6) - 0.5) * 0.12);
   const style = look.hairStyle;
+  // Optional headband (NPC temperament: see npc.js), round the forehead.
+  const bandAt = (x, y) => mul(look.band, (y === 4 ? 0.8 : 1) * (0.92 + hash(x, y, seed + 9) * 0.12));
 
   // Face, 16x16. Built up a feature at a time on a skin base.
   paint(R.face, (x, y) => {
@@ -98,6 +100,7 @@ export function characterTexture(look) {
     if (style === 'short' && (y <= 2 || (y === 3 && (x <= 2 || x >= 13)))) c = hairAt(x, y);
     if (style === 'long' && (y <= 3 || x <= 1 || x >= 14)) c = hairAt(x, y);
     if (style === 'bald' && y === 0) c = mul(c, 0.9);
+    if (look.band && (y === 3 || y === 4)) c = bandAt(x, y);
     return c;
   });
 
@@ -112,6 +115,7 @@ export function characterTexture(look) {
     if (style === 'long' && (y <= 4 || x >= 3)) c = hairAt(x, y);
     if (style === 'bald' && x >= 10 && y >= 3 && y <= 7) c = hairAt(x, y); // a fringe round the back
     if (y === 15) c = mul(c, 0.8);
+    if (look.band && (y === 3 || y === 4)) c = bandAt(x, y);
     return c;
   });
 
@@ -120,6 +124,8 @@ export function characterTexture(look) {
     if (style === 'short' && y >= 13) c = skinAt(x, y);
     if (style === 'bald' && (y < 3 || y > 7)) c = skinAt(x, y);
     if (y === 15) c = mul(c, 0.8);
+    // Band round the back, with the knot's tails hanging down the middle.
+    if (look.band && (y === 3 || y === 4 || (y > 4 && y < 9 && (x === 7 || x === 8)))) c = bandAt(x, y);
     return c;
   });
 
@@ -326,7 +332,7 @@ export class Character {
 
   // Put `mesh` in a hand ('R' or 'L'); calling it again swaps what's held.
   // The mesh is modelled with its handle at the origin and pointing up +Y
-  // (see sword.js, bow.js); pose() aims it.
+  // (see sword.js, bow.js); pose() aims it. `null`: empty hands.
   hold(mesh, hand = 'R') {
     let part = this.joint.held;
     if (!part) {
@@ -359,8 +365,10 @@ export class Character {
   //   aim     0..1, bow raised to aim; draw 0..1, string pulled back
   //   fire    0..1, the glove is breathing fire (adds a shudder)
   //   aimPitch  radians the aim is above the horizon
+  //   side    bare hands: which fist is punching (0 right, 1 left)
+  //   fall    0..1, dead: toppled over backwards onto the ground
   pose({ walk = 0, run = 0, phase = 0, time = 0, headYaw = 0, headPitch = 0, seed = 0, attack = -1, flinch = 0,
-    weapon = 'sword', block = 0, aim = 0, draw = 0, fire = 0, aimPitch = 0 }) {
+    weapon = 'sword', block = 0, aim = 0, draw = 0, fire = 0, aimPitch = 0, side = 0, fall = 0 }) {
     const j = this.joint, idle = 1 - walk;
     const r = run * walk;
     const s = Math.sin(phase), c = Math.cos(phase);
@@ -421,13 +429,25 @@ export class Character {
         k.arm[0] += fire * 0.035 * Math.sin(time * 47);
         k.arm[1] += fire * 0.025 * Math.sin(time * 31 + 1);
         k.lean -= fire * 0.05;
+      } else if (weapon === 'fists') {
+        // Bare hands: both fists up by the chin; a punch throws one straight
+        // out (alternating hands) with the shoulders turning into it. Guard:
+        // forearms up in front of the face.
+        k = mix(FIST_READY, FIST_GUARD, block);
+        if (attack >= 0) {
+          const p = keyPose(PUNCH, attack);
+          if (side === 0) { k.arm = p.arm; k.fore = p.fore; } else { k.armL = [p.arm[0], -p.arm[1], -p.arm[2]]; k.foreL = p.fore; }
+          k.twist = side === 0 ? p.twist : -p.twist;
+          k.lean = p.lean;
+        }
+        k.both = true;
       } else {
-        k = attack >= 0 ? swingPose(attack) : mix(READY, GUARD, block);
+        k = attack >= 0 ? keyPose(SWING, attack) : mix(READY, GUARD, block);
       }
       j.armR.rot = [k.arm[0] - sw + 0.02 * breathe * idle, k.arm[1], k.arm[2]];
       j.foreR.rot = [k.fore - 0.15 * r, 0, 0];
       if (k.armL) {
-        const a = Math.max(aim, block);
+        const a = k.both ? 1 : Math.max(aim, block);
         j.armL.rot = j.armL.rot.map((v, n) => v * (1 - a) + k.armL[n]);
         j.foreL.rot = [j.foreL.rot[0] * (1 - a) + k.foreL, 0, 0];
       }
@@ -447,6 +467,24 @@ export class Character {
       j.armR.rot[0] -= 0.7 * f; j.armR.rot[2] -= 0.4 * f;
       j.hips.lift -= 0.04 * f * this.scale;
     }
+
+    // Dead: topple over backwards about the hips and lie on the ground, arms
+    // flung out, head lolling.
+    if (fall > 0) {
+      const e = fall * fall;
+      j.hips.rot[0] -= 1.5 * e;
+      j.hips.lift -= 0.74 * e * this.scale;
+      j.torso.rot[0] *= 1 - e;
+      j.armL.rot = [j.armL.rot[0] * (1 - e) - 0.4 * e, 0, j.armL.rot[2] * (1 - e) + 1.1 * e];
+      j.armR.rot = [j.armR.rot[0] * (1 - e) - 0.2 * e, 0, j.armR.rot[2] * (1 - e) - 0.9 * e];
+      j.foreL.rot[0] *= 1 - e * 0.6;
+      j.foreR.rot[0] *= 1 - e * 0.6;
+      j.head.rot = [j.head.rot[0] * (1 - e) - 0.25 * e, j.head.rot[1] * (1 - e) + 0.5 * e, 0];
+      j.thighL.rot = [j.thighL.rot[0] * (1 - e) - 0.05 * e, 0, 0.12 * e];
+      j.thighR.rot = [j.thighR.rot[0] * (1 - e) - 0.2 * e, 0, -0.1 * e];
+      j.shinL.rot[0] *= 1 - e * 0.7;
+      j.shinR.rot[0] = j.shinR.rot[0] * (1 - e) + 0.35 * e;
+    }
   }
 
   // Draw at (x, z) on the ground, facing `heading` (0 = +Z). Parts named in
@@ -461,7 +499,7 @@ export class Character {
       if (rx) local = multiply(local, rotationX(rx));
       if (rz) local = multiply(local, rotationZ(rz));
       p.world = multiply(parent, local);
-      if (!hide || !hide.has(p.name)) renderer.drawMesh(p.mesh, p.world);
+      if (p.mesh && (!hide || !hide.has(p.name))) renderer.drawMesh(p.mesh, p.world);
     }
   }
 }
@@ -488,6 +526,21 @@ const SWING = [
 // up to the left; the free hand comes up behind it.
 const GUARD = { arm: [-0.6, 0, 0.2], fore: -1.8, held: [-3.1, 0, -0.8], twist: 0.25, lean: -0.04,
   armL: [-0.35, 0, 0.12], foreL: -0.9 };
+
+// Bare-hands poses. Both arms are posed (`both`), so the left fist doesn't
+// swing with the walk.
+const FIST_READY = { arm: [-0.55, 0.3, -0.05], fore: -1.95, held: [0, 0, 0], twist: 0, lean: 0.02,
+  armL: [-0.5, -0.3, 0.05], foreL: -2.0 };
+const FIST_GUARD = { arm: [-1.0, 0.45, 0.05], fore: -2.25, held: [0, 0, 0], twist: 0, lean: -0.04,
+  armL: [-1.0, -0.45, -0.05], foreL: -2.25 };
+// A straight punch with the right fist (the left is the mirror image).
+const PUNCH = [
+  [0.0, FIST_READY],
+  [0.15, { arm: [-0.45, 0.2, -0.15], fore: -2.1, held: [0, 0, 0], twist: -0.18, lean: 0 }],
+  [0.36, { arm: [-1.55, 0.2, 0], fore: -0.06, held: [0, 0, 0], twist: 0.42, lean: 0.12 }],
+  [0.55, { arm: [-1.5, 0.2, 0], fore: -0.15, held: [0, 0, 0], twist: 0.38, lean: 0.1 }],
+  [1.0, FIST_READY],
+];
 
 // Bow poses (left hand holds the bow, right hand works the string). The
 // torso turns side-on, left shoulder towards the target, like an archer.
@@ -528,10 +581,11 @@ export function transformPoint(m, [x, y, z]) {
   ];
 }
 
-function swingPose(t) {
+// Pose at time t (0..1) through a keyframed move (SWING, PUNCH).
+function keyPose(keys, t) {
   let i = 0;
-  while (i < SWING.length - 2 && t > SWING[i + 1][0]) i++;
-  const [t0, a] = SWING[i], [t1, b] = SWING[i + 1];
+  while (i < keys.length - 2 && t > keys[i + 1][0]) i++;
+  const [t0, a] = keys[i], [t1, b] = keys[i + 1];
   let u = Math.max(0, Math.min(1, (t - t0) / (t1 - t0)));
   u = u * u * (3 - 2 * u);
   return {
@@ -542,8 +596,6 @@ function swingPose(t) {
     lean: lerp(a.lean, b.lean, u),
   };
 }
-// The moment in the swing when the blade is cutting (used for hits).
-export const SWING_HIT = 0.45;
 
 // A few neutral looks, so the cast doesn't all match. Colours are muted,
 // dyed-cloth tones that sit well in the grey-green fog.
