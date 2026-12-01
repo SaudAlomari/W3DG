@@ -96,3 +96,88 @@ export function groundTexture(size = 64, seed = 7) {
   }
   return tex;
 }
+
+// Weathered wooden planks running horizontally (u direction).
+export function woodTexture(size = 64, seed = 11) {
+  const tex = new Texture(size);
+  const planks = 4, ph = size / planks;
+  for (let y = 0; y < size; y++) {
+    const p = Math.floor(y / ph), ly = y - p * ph;
+    const tint = hash(p, 0, seed) * 0.3;
+    for (let x = 0; x < size; x++) {
+      // Grain: noise stretched along the plank.
+      const grain = fbm(x / size, y / size * 4, 2, seed + p) * 0.5 + fbm(x / size, y / size, 8, seed + 40) * 0.2;
+      let g = 0.7 + tint + grain * 0.6 - 0.3;
+      if (ly < 1) g *= 0.35;           // gap between planks
+      else if (ly === ph - 1) g *= 0.7; // shadowed lower edge
+      // A knot or a nail now and then.
+      const nail = (x % 32 === 3 || x % 32 === 28) && ly === Math.floor(ph / 2);
+      if (nail) g = 0.25;
+      tex.set(x, y, 118 * g, 88 * g, 58 * g);
+    }
+  }
+  return tex;
+}
+
+// Crate side: plank infill inside a darker frame with a diagonal brace.
+export function crateTexture(size = 64, seed = 23) {
+  const tex = new Texture(size);
+  const frame = 7;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const n = fbm(x / size, y / size, 6, seed);
+      const onFrame = x < frame || y < frame || x >= size - frame || y >= size - frame;
+      const onBrace = Math.abs(x - y) < frame * 0.75;
+      let r = 132, g = 100, b = 62, k = 0.75 + n * 0.5;
+      if (onFrame || onBrace) { r = 96; g = 70; b = 44; }
+      if (!onFrame && !onBrace && x % 16 === 0) k *= 0.5; // plank seams
+      if (x === frame || y === frame || x === size - frame - 1 || y === size - frame - 1) k *= 0.6;
+      tex.set(x, y, r * k, g * k, b * k);
+    }
+  }
+  return tex;
+}
+
+// Overlapping dark slate roof tiles.
+export function roofTexture(size = 64, seed = 31) {
+  const tex = new Texture(size);
+  const rows = 4, cols = 4, th = size / rows, tw = size / cols;
+  for (let y = 0; y < size; y++) {
+    const row = Math.floor(y / th), ly = y - row * th;
+    const off = (row & 1) * (tw / 2);
+    for (let x = 0; x < size; x++) {
+      const bx = (x + off) % size, col = Math.floor(bx / tw), lx = bx - col * tw;
+      const n = fbm(x / size, y / size, 4, seed);
+      const tint = hash(col, row, seed) * 0.25;
+      // Each tile darkens toward its bottom edge where the next row overlaps.
+      let k = 0.85 + tint + (n - 0.5) * 0.4 - (ly / th) * 0.35;
+      if (lx < 1 || ly < 1) k *= 0.4;
+      tex.set(x, y, 70 * k, 72 * k, 84 * k);
+    }
+  }
+  return tex;
+}
+
+// Rough plastered wall with patches where the stone shows through.
+export function plasterTexture(size = 64, seed = 43) {
+  const tex = new Texture(size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const n = fbm(x / size, y / size, 4, seed);
+      const patch = fbm(x / size, y / size, 4, seed + 9, 4);
+      let r = 150, g = 140, b = 118, k = 0.8 + (n - 0.5) * 0.35;
+      if (patch > 0.6) {
+        // Bare stone: small irregular blocks behind the plaster.
+        const sx = (x + ((y >> 3) & 1) * 4) >> 3, edge = (x + ((y >> 3) & 1) * 4) % 8 === 0 || y % 8 === 0;
+        r = 104; g = 98; b = 90;
+        k *= edge ? 0.6 : 0.85 + hash(sx, y >> 3, seed) * 0.25;
+      } else if (patch > 0.57) {
+        k *= 0.82; // chipped rim around the bare patch
+      }
+      // Grime collecting near the bottom of the texture.
+      k *= 1 - Math.max(0, y / size - 0.7) * 0.6;
+      tex.set(x, y, r * k, g * k, b * k);
+    }
+  }
+  return tex;
+}

@@ -34,7 +34,7 @@ export class Renderer {
 
     this.view = null;
     this.proj = null;
-    this.stats = { triangles: 0 };
+    this.stats = { triangles: 0, meshes: 0 };
 
     // Precomputed dither offsets in the range [-4, 4).
     this.ditherTable = new Float32Array(16);
@@ -51,14 +51,34 @@ export class Renderer {
     this.color.fill(0xff000000 | (b << 16) | (g << 8) | r);
     this.depth.fill(0);
     this.stats.triangles = 0;
+    this.stats.meshes = 0;
   }
 
   present() {
     this.ctx.putImageData(this.image, 0, 0);
   }
 
+  // True if a mesh's bounding sphere may be on screen: in front of the
+  // camera, inside the four side planes, and not entirely past the fog wall.
+  isVisible(mesh, mv) {
+    if (!mesh.center) return true;
+    const [x, y, z] = mesh.center, r = mesh.radius;
+    const vx = mv[0] * x + mv[4] * y + mv[8] * z + mv[12];
+    const vy = mv[1] * x + mv[5] * y + mv[9] * z + mv[13];
+    const vz = mv[2] * x + mv[6] * y + mv[10] * z + mv[14];
+    if (vz - r > -this.near) return false;
+    if (this.settings.fog && -vz - r > this.fog.far) return false;
+    const kx = 1 / this.proj[0], ky = 1 / this.proj[5];
+    const nx = Math.sqrt(1 + kx * kx), ny = Math.sqrt(1 + ky * ky);
+    if ((vx + vz * kx) / nx > r || (-vx + vz * kx) / nx > r) return false;
+    if ((vy + vz * ky) / ny > r || (-vy + vz * ky) / ny > r) return false;
+    return true;
+  }
+
   drawMesh(mesh, model) {
     const mv = multiply(this.view, model);
+    if (!this.isVisible(mesh, mv)) return;
+    this.stats.meshes++;
     const n = mesh.vertexCount;
     const pos = mesh.positions, uvs = mesh.uvs;
     const world = new Float32Array(n * 3);
