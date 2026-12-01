@@ -6,9 +6,11 @@
 //   Mouse         look (click the screen to capture the mouse, Esc to release)
 //   Arrow keys    fallback: up/down move, left/right turn
 //   Shift         run
+//   Left click    swing the sword (F also works)
 
 import { resolveCircle } from './collide.js';
-import { Character, PLAYER_LOOK } from './character.js';
+import { Character, PLAYER_LOOK, SWING_HIT } from './character.js';
+import { swordMesh } from './sword.js';
 import { blobShadow, translationXZ } from './npc.js';
 
 const EYE_HEIGHT = 1.6;
@@ -19,6 +21,13 @@ const MOUSE = 0.0025;       // radians per pixel of mouse movement
 const MAX_PITCH = 1.45;     // a bit under 90 degrees
 const BODY_TURN = 11;       // radians per second the body turns to face where it's going
 const STRIDE_WALK = 0.62, STRIDE_RUN = 1.05; // metres per step
+const SWING_TIME = 0.6;     // seconds for one sword swing
+// First person: the body is drawn this far behind the eye, so the camera
+// sits where the face would be (in front of the chest) instead of inside
+// the neck. Looking down pushes it a bit further so you see your chest and
+// feet rather than the inside of your collar.
+const FP_BACK = 0.02, FP_BACK_DOWN = 0.16;
+const NO_HEAD = new Set(['head']);
 
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const approach = (v, target, rate, dt) => v + (target - v) * Math.min(1, rate * dt);
@@ -32,6 +41,10 @@ export class Player {
     this.bob = 0;           // head-bob phase
     // Body (seen in third person). heading 0 faces +Z, like the NPCs.
     this.character = new Character(PLAYER_LOOK);
+    this.character.hold(swordMesh());
+    this.attack = -1;       // swing progress 0..1, or -1 when not swinging
+    this.queued = false;    // another swing asked for mid-swing
+    this.struck = false;    // true on the frame the blade cuts
     this.heading = this.yaw + Math.PI;
     this.walk = 0;          // idle/walk blend
     this.run = 0;           // walk/run blend
@@ -44,6 +57,7 @@ export class Player {
 
     window.addEventListener('keydown', (e) => {
       this.keys.add(e.code);
+      if (e.code === 'KeyF' && !e.repeat) this.swing();
       if (e.code.startsWith('Arrow')) e.preventDefault();
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -51,6 +65,11 @@ export class Player {
 
     canvas.addEventListener('click', () => {
       if (document.pointerLockElement !== canvas) canvas.requestPointerLock?.();
+    });
+    // Only swing once the mouse is captured, so the click that captures it
+    // doesn't also attack.
+    canvas.addEventListener('mousedown', (e) => {
+      if (e.button === 0 && this.locked) this.swing();
     });
     document.addEventListener('mousemove', (e) => {
       if (document.pointerLockElement !== canvas) return;
@@ -60,6 +79,12 @@ export class Player {
     });
   }
 
+  // Start a swing, or queue the next one if we're already late in this one.
+  swing() {
+    if (this.attack < 0) this.attack = 0;
+    else if (this.attack > 0.5) this.queued = true;
+  }
+
   get locked() {
     return document.pointerLockElement === this.canvas;
   }
@@ -67,6 +92,16 @@ export class Player {
   update(dt, colliders) {
     const k = this.keys;
     this.time += dt;
+    this.struck = false;
+    if (this.attack >= 0) {
+      const before = this.attack;
+      this.attack += dt / SWING_TIME;
+      if (before < SWING_HIT && this.attack >= SWING_HIT) this.struck = true;
+      if (this.attack >= 1) {
+        this.attack = this.queued ? 0 : -1;
+        this.queued = false;
+      }
+    }
     const ox = this.x, oz = this.z;
     const running = k.has('ShiftLeft') || k.has('ShiftRight');
     if (k.has('ArrowLeft')) this.yaw += TURN * dt;
@@ -100,8 +135,10 @@ export class Player {
       // Ease the bob back to rest.
       this.bob += (Math.round(this.bob / Math.PI) * Math.PI - this.bob) * Math.min(1, dt * 8);
     }
-    // First person: the body always faces where you look.
+    // First person: the body always faces where you look. Third person:
+    // swinging turns you to face where the camera aims.
     if (!this.thirdPerson) this.heading = wrap(this.yaw + Math.PI);
+    else if (this.attack >= 0) this.turnBody(this.yaw + Math.PI, dt * 1.5);
 
     // Animation, driven by distance actually covered so feet don't slide
     // along walls.
@@ -122,15 +159,25 @@ export class Player {
     this.heading = wrap(this.heading + Math.sign(turn) * Math.min(Math.abs(turn), BODY_TURN * dt));
   }
 
-  // Draw the body and its shadow.
-  draw(renderer) {
+  // Draw the body and its shadow. `firstPerson` (0..1) slides the body back
+  // behind the eye (see FP_BACK); `hideHead` leaves the head out when the
+  // camera is inside it.
+  draw(renderer, firstPerson = 0, hideHead = false) {
     renderer.drawMesh(blobShadow(), translationXZ(this.x, this.z));
     this.character.pose({
       walk: this.walk, run: this.run, phase: this.phase, time: this.time,
       headYaw: this.headYaw, headPitch: -this.pitch * 0.45, seed: PLAYER_LOOK.seed,
+      attack: this.attack,
     });
-    this.character.draw(renderer, this.x, this.z, this.heading);
+    const down = Math.max(0, -this.pitch) / MAX_PITCH;
+    // Walking and running lean the chest forward (see Character.pose), so
+    // pull back by about that much to keep it out from under the camera.
+    const lean = 0.5 * (0.06 + 0.16 * this.run) * this.walk;
+    const back = firstPerson * (FP_BACK + FP_BACK_DOWN * down * down * down + lean);
+    const bx = this.x - Math.sin(this.heading) * back, bz = this.z - Math.cos(this.heading) * back;
+    this.character.draw(renderer, bx, bz, this.heading, 0, hideHead ? NO_HEAD : null);
   }
+
 
   // Push the player out of anything it overlaps (see collide.js).
   resolve(colliders) {

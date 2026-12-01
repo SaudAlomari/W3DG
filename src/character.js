@@ -324,6 +324,17 @@ export class Character {
     this.scale = scale;
   }
 
+  // Put `mesh` in the right hand. The mesh is modelled with its handle at the
+  // origin and pointing up +Y (see sword.js); pose() aims it.
+  hold(mesh) {
+    const part = {
+      name: 'held', parent: this.joint.foreR, at: [0, -0.265 * this.scale, 0.01 * this.scale],
+      mesh, rot: [0, 0, 0], lift: 0, world: null,
+    };
+    this.parts.push(part);
+    this.joint.held = part;
+  }
+
   // Set joint angles for one frame.
   //   walk    0..1, how much of the walk cycle to blend in over the idle pose
   //   phase   walk-cycle phase in radians (one full stride every 2π)
@@ -331,7 +342,9 @@ export class Character {
   //   run     0..1, how much the walk turns into a run (bigger swings,
   //           bent elbows, more lean)
   //   headYaw / headPitch  where the head is looking, relative to the body
-  pose({ walk = 0, run = 0, phase = 0, time = 0, headYaw = 0, headPitch = 0, seed = 0 }) {
+  //   attack  0..1 progress through a sword swing, or < 0 for none
+  //   flinch  0..1, recoiling from being hit
+  pose({ walk = 0, run = 0, phase = 0, time = 0, headYaw = 0, headPitch = 0, seed = 0, attack = -1, flinch = 0 }) {
     const j = this.joint, idle = 1 - walk;
     const r = run * walk;
     const s = Math.sin(phase), c = Math.cos(phase);
@@ -368,10 +381,35 @@ export class Character {
 
     // Head: counter the torso twist so the gaze stays steady, then look.
     j.head.rot = [headPitch + 0.02 * breathe * idle - 0.04 * walk - 0.12 * r, headYaw - j.torso.rot[1] - j.hips.rot[1], 0];
+
+    // Holding something: the right arm comes up into a ready stance (only a
+    // little of the walk swing left), then the swing keyframes take over.
+    if (j.held) {
+      const k = attack >= 0 ? swingPose(attack) : READY;
+      const sw = 0.12 * s * walk;
+      j.armR.rot = [k.arm[0] - sw + 0.02 * breathe * idle, k.arm[1], k.arm[2]];
+      j.foreR.rot = [k.fore - 0.15 * r, 0, 0];
+      j.held.rot = k.held.slice();
+      j.torso.rot[1] += k.twist;
+      j.torso.rot[0] += k.lean;
+      j.hips.rot[1] += k.twist * 0.4;
+      j.head.rot[1] -= k.twist * 1.4; // keep looking where you're aiming
+    }
+
+    // Hit: snap back at the waist, head jerks, arms fly up a little.
+    if (flinch > 0) {
+      const f = flinch * flinch;
+      j.torso.rot[0] -= 0.45 * f;
+      j.head.rot[0] -= 0.35 * f;
+      j.armL.rot[0] -= 0.7 * f; j.armL.rot[2] += 0.4 * f;
+      j.armR.rot[0] -= 0.7 * f; j.armR.rot[2] -= 0.4 * f;
+      j.hips.lift -= 0.04 * f * this.scale;
+    }
   }
 
-  // Draw at (x, z) on the ground, facing `heading` (0 = +Z).
-  draw(renderer, x, z, heading, y = 0) {
+  // Draw at (x, z) on the ground, facing `heading` (0 = +Z). Parts named in
+  // `hide` are still posed (their children need them) but not drawn.
+  draw(renderer, x, z, heading, y = 0, hide = null) {
     const root = multiply(translation(x, y, z), rotationY(heading));
     for (const p of this.parts) {
       const parent = p.parent ? p.parent.world : root;
@@ -381,10 +419,45 @@ export class Character {
       if (rx) local = multiply(local, rotationX(rx));
       if (rz) local = multiply(local, rotationZ(rz));
       p.world = multiply(parent, local);
-      renderer.drawMesh(p.mesh, p.world);
+      if (!hide || !hide.has(p.name)) renderer.drawMesh(p.mesh, p.world);
     }
   }
 }
+
+// --- Sword swing -----------------------------------------------------------
+//
+// One diagonal slash, from high over the right shoulder down and across to
+// the left. Each key gives the right upper arm's [pitch, yaw, roll], the
+// elbow bend, the held item's angle in the hand, and how much the torso
+// twists (+ = to the character's left) and leans. Times are 0..1 of the
+// whole swing: a quick wind-up, a fast cut, and a slower recovery.
+
+const READY = { arm: [-0.4, -0.04, -0.14], fore: -0.95, held: [2.2, 0, 0.35], twist: 0, lean: 0 };
+const SWING = [
+  [0.0, READY],
+  [0.3, { arm: [-2.45, -0.45, -0.3], fore: -0.95, held: [1.9, 0, 0.7], twist: -0.4, lean: -0.08 }],
+  [0.42, { arm: [-2.0, 0.05, -0.1], fore: -0.35, held: [2.5, 0, 0.45], twist: 0, lean: 0.1 }],
+  [0.56, { arm: [-1.5, 0.45, 0.1], fore: -0.1, held: [3.0, 0, 0.15], twist: 0.3, lean: 0.15 }],
+  [1.0, READY],
+];
+
+const lerp = (a, b, t) => a + (b - a) * t;
+function swingPose(t) {
+  let i = 0;
+  while (i < SWING.length - 2 && t > SWING[i + 1][0]) i++;
+  const [t0, a] = SWING[i], [t1, b] = SWING[i + 1];
+  let u = Math.max(0, Math.min(1, (t - t0) / (t1 - t0)));
+  u = u * u * (3 - 2 * u);
+  return {
+    arm: a.arm.map((v, n) => lerp(v, b.arm[n], u)),
+    fore: lerp(a.fore, b.fore, u),
+    held: a.held.map((v, n) => lerp(v, b.held[n], u)),
+    twist: lerp(a.twist, b.twist, u),
+    lean: lerp(a.lean, b.lean, u),
+  };
+}
+// The moment in the swing when the blade is cutting (used for hits).
+export const SWING_HIT = 0.45;
 
 // A few neutral looks, so the cast doesn't all match. Colours are muted,
 // dyed-cloth tones that sit well in the grey-green fog.

@@ -15,7 +15,7 @@ const SIDE = 0.55;    // metres to the right (over the right shoulder)
 const UP = 0.3;       // metres above the head
 const RADIUS = 0.15;  // how close the camera may get to a surface (just over the near plane)
 const STEP = 0.05;    // ray-march step, metres
-const MIN_BODY = 0.3;  // closer than this and the body is hidden (the camera would be inside the head)
+const MIN_BODY = 0.3;  // closer than this and the head is hidden (the camera would be inside it)
 
 const approach = (v, target, rate, dt) => v + (target - v) * Math.min(1, rate * dt);
 const smooth = (t) => t * t * (3 - 2 * t);
@@ -33,7 +33,9 @@ export class ViewCamera {
     this.third = !this.third;
   }
 
-  // Returns { eye, forward, showBody }.
+  // Returns { eye, forward, firstPerson, hideHead }. The body is always
+  // drawn; in first person it's shifted back behind the eye and the head is
+  // left out.
   update(dt, player, scene) {
     this.blend = approach(this.blend, this.third ? 1 : 0, 7, dt);
     if (Math.abs(this.blend - (this.third ? 1 : 0)) < 0.002) this.blend = this.third ? 1 : 0;
@@ -42,7 +44,7 @@ export class ViewCamera {
     const f = player.forward();
     if (this.blend === 0) {
       this.distance = 0;
-      return { eye: head, forward: f, showBody: false };
+      return { eye: head, forward: f, firstPerson: 1, hideHead: true };
     }
 
     // Where the camera would like to be: first out to the side and up (over
@@ -61,7 +63,7 @@ export class ViewCamera {
     this.reach = fb < this.reach ? fb : approach(this.reach, fb, 3, dt);
     const eye = add(shoulder, back, Math.min(k, this.reach));
     this.distance = Math.hypot(eye[0] - head[0], eye[1] - head[1], eye[2] - head[2]);
-    return { eye, forward: f, showBody: this.distance > MIN_BODY };
+    return { eye, forward: f, firstPerson: 1 - k, hideHead: this.distance < MIN_BODY };
   }
 }
 
