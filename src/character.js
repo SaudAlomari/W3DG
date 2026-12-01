@@ -354,12 +354,13 @@ export class Character {
   //   headYaw / headPitch  where the head is looking, relative to the body
   //   attack  0..1 progress through a sword swing, or < 0 for none
   //   flinch  0..1, recoiling from being hit
-  //   weapon  'sword' (right hand) or 'bow' (left hand)
+  //   weapon  which arm poses: 'sword', 'bow' (left hand) or 'glove'
   //   block   0..1, how far into the guard pose
   //   aim     0..1, bow raised to aim; draw 0..1, string pulled back
+  //   fire    0..1, the glove is breathing fire (adds a shudder)
   //   aimPitch  radians the aim is above the horizon
   pose({ walk = 0, run = 0, phase = 0, time = 0, headYaw = 0, headPitch = 0, seed = 0, attack = -1, flinch = 0,
-    weapon = 'sword', block = 0, aim = 0, draw = 0, aimPitch = 0 }) {
+    weapon = 'sword', block = 0, aim = 0, draw = 0, fire = 0, aimPitch = 0 }) {
     const j = this.joint, idle = 1 - walk;
     const r = run * walk;
     const s = Math.sin(phase), c = Math.cos(phase);
@@ -410,6 +411,16 @@ export class Character {
         // Both arms follow the aim up and down.
         const p = aimPitch * aim * (1 - block);
         k.armL[0] -= p; k.arm[0] -= p * 0.9;
+      } else if (weapon === 'glove') {
+        // Glove: arm at the side -> thrust straight out at the target, the
+        // other fist braced by the chest -> forearm up as a guard. Firing
+        // makes the arm shudder and pushes the body back a touch.
+        k = mix(mix(GLOVE_IDLE, GLOVE_AIM, aim), GLOVE_GUARD, block);
+        const p = aimPitch * aim * (1 - block);
+        k.arm[0] -= p;
+        k.arm[0] += fire * 0.035 * Math.sin(time * 47);
+        k.arm[1] += fire * 0.025 * Math.sin(time * 31 + 1);
+        k.lean -= fire * 0.05;
       } else {
         k = attack >= 0 ? swingPose(attack) : mix(READY, GUARD, block);
       }
@@ -489,6 +500,14 @@ const BOW_DRAWN = { arm: [-1, 1.2, 0], fore: -1.7, held: [2.05, -1.3, -1.35], tw
 // Bow guard: held crosswise in front of the chest, the right hand near it.
 const BOW_GUARD = { arm: [0, 0.3, -0.2], fore: -1.5, held: [1.85, -1.1, -2.3], twist: 0.1, lean: -0.04,
   armL: [-0.8, -0.1, -0.4], foreL: -0.9 };
+
+// Flame glove poses (worn on the right hand; it never turns in the hand).
+const GLOVE_IDLE = { arm: [0.02, 0, -0.1], fore: -0.35, held: [0, 0, 0], twist: 0, lean: 0,
+  armL: [0, 0, 0], foreL: 0 };
+const GLOVE_AIM = { arm: [-1.52, 0.05, 0], fore: -0.1, held: [0, 0, 0], twist: 0.2, lean: 0.03,
+  armL: [-0.45, 0, 0.2], foreL: -1.3 };
+const GLOVE_GUARD = { arm: [-0.6, 0, 0.2], fore: -1.8, held: [0, 0, 0], twist: 0.25, lean: -0.04,
+  armL: [-0.35, 0, 0.12], foreL: -0.9 };
 
 const lerp = (a, b, t) => a + (b - a) * t;
 // Blend two poses (any mix of numbers and arrays of numbers).
