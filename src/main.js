@@ -1,5 +1,6 @@
 // The foggy courtyard with a few code-built characters wandering around in
-// it, and you: seen from your own eyes or from over your shoulder (V).
+// it, and you: seen from your own eyes, from just off your shoulder, or from
+// a free chase camera (V cycles).
 
 import { Renderer } from './renderer.js';
 import { perspective, lookAt, multiply, identity, translation, rotationX, rotationY } from './math.js';
@@ -7,7 +8,7 @@ import { buildScene } from './scene.js';
 import { Player } from './player.js';
 import { NPC } from './npc.js';
 import { LOOKS } from './character.js';
-import { ViewCamera } from './camera.js';
+import { ViewCamera, VIEWS, VIEW_NAMES } from './camera.js';
 
 const canvas = document.getElementById('screen');
 const renderer = new Renderer(canvas);
@@ -41,7 +42,7 @@ function updateHud(fps) {
   const look = player.locked ? 'Esc frees mouse' : 'click to look';
   hud.innerHTML =
     Object.entries(toggles).map(([c, n]) => flag(c, n)).join(' ') +
-    ` <span class="dim">[V] ${view.third ? 'third' : 'first'} person · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
+    ` <span class="dim">[V] view ${VIEWS.indexOf(view.mode) + 1}: ${VIEW_NAMES[view.mode]} · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
     `<br><span class="dim">WASD move · Shift run · mouse look (${look}) · left click / F swing · arrows also work</span>`;
 }
 
@@ -49,8 +50,8 @@ window.addEventListener('keydown', (e) => {
   if (toggles[e.code]) renderer.settings[toggles[e.code]] = !renderer.settings[toggles[e.code]];
   else if (e.code === 'KeyP') paused = !paused;
   else if (e.code === 'KeyV' && !e.repeat) {
-    view.toggle();
-    player.thirdPerson = view.third;
+    view.cycle();
+    player.view = view.mode;
   }
 });
 

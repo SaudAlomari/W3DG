@@ -25,7 +25,7 @@ Click the game screen to capture the mouse; press Esc to let it go.
 | Mouse          | Look around                                        |
 | Arrow keys     | Fallback: up/down move, left/right turn            |
 | Shift          | Run                                                |
-| V              | Switch between first-person and third-person view  |
+| V              | Cycle views: 1 first person, 2 shoulder (locked, turns with the mouse), 3 free third person |
 | Left click / F | Swing the sword                                    |
 | 1              | Toggle vertex jitter (snap to whole pixels)        |
 | 2              | Toggle affine texture mapping (off = perspective-correct) |
@@ -42,7 +42,7 @@ Click the game screen to capture the mouse; press Esc to let it go.
 - `src/mesh.js`: models built from code (boxes, prisms, panels split into small quads)
 - `src/scene.js`: the current test scene (layout, objects, colliders)
 - `src/player.js`: player movement, mouse look and the player's visible body
-- `src/camera.js`: first-person view and the over-the-shoulder chase camera (pulls in to avoid walls)
+- `src/camera.js`: the three views (first person, locked shoulder cam, free chase cam); third-person cameras pull in to avoid walls
 - `src/sword.js`: the sword model and its painted texture
 - `src/collide.js`: ground-plane collision shared by the player and NPCs
 - `src/character.js`: humanoid characters built from code (bone hierarchy, painted texture atlas, idle, walk and run animation)
