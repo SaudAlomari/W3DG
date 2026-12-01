@@ -1,0 +1,243 @@
+// Weapons, and the three ways a weapon can work.
+//
+// Every weapon is one entry in WEAPONS: what it is (name, model, which
+// hand, which set of arm poses) plus its `type`, which decides how it
+// answers the mouse:
+//
+//   melee   (sword)   Left click swings. Click again late in a swing to
+//                     chain the next one.
+//   single  (bow)     Hold left click to raise and aim; the longer you hold,
+//                     the more power. Releasing shoots one projectile.
+//   rapid   (flame glove)
+//                     Hold left click to raise and aim. Releasing on its own
+//                     does NOT fire: it just lowers the aim. Release and
+//                     press again within TAP_WINDOW (0.15 s) and it starts
+//                     firing, and keeps firing until left click is released
+//                     or right click is pressed. Aim stays up while firing.
+//
+// For every type, right click cancels an aim (or the firing) and, while
+// held, blocks.
+//
+// Each type is a small controller class holding that weapon's button state
+// (TYPES below); the player makes a fresh one whenever you switch weapons.
+// Adding another weapon of an existing type is just another WEAPONS entry
+// (a fireball glove would be type 'single' with its own projectile). A new
+// type is a new controller class with the same methods.
+//
+// What the controllers expose, read by the player and main.js:
+//   attack   melee swing progress 0..1, or -1
+//   struck   true on the frame a melee swing connects
+//   aiming   weapon raised and aimed (the button is held)
+//   aimAmt   0..1 how far the weapon is raised (animated)
+//   charge   0..1 how far a single-shot weapon is drawn
+//   shot     set on the frame a single shot is loosed: { power }
+//   firing   a rapid weapon is firing this frame
+//   heat     0..1 eases in and out with firing (for animation)
+//   aimView  the camera should use the aiming (shoulder) view
+//   zoom     degrees to narrow the field of view by
+//   reticle  null, or { close: 0..1, full, hot } for the aim marks
+
+import { swordMesh } from './sword.js';
+import { bowMesh } from './bow.js';
+import { gloveMesh } from './glove.js';
+import { SWING_HIT } from './character.js';
+
+export const TAP_WINDOW = 0.15; // seconds: release-then-press quicker than this starts rapid fire
+
+export const WEAPONS = [
+  {
+    id: 'sword', name: 'sword', type: 'melee', hand: 'R', mesh: swordMesh, pose: 'sword',
+    swingTime: 0.6,   // seconds per swing
+    reach: 1.9,       // metres in front that a swing hits
+    arc: 1.1,         // radians either side of straight ahead
+    hint: 'left click / F swing · hold right click to block',
+  },
+  {
+    id: 'bow', name: 'bow', type: 'single', hand: 'L', mesh: bowMesh, pose: 'bow',
+    drawTime: 0.75,   // seconds to full draw
+    holdAfter: 0.35,  // seconds the bow stays up after a shot
+    aimSpeed: 0.5,    // walking speed while aiming
+    zoom: 12,         // degrees narrower at full draw
+    projectile: 'arrow',
+    strung: true,     // draw a bowstring (see Player.drawString)
+    hint: 'hold left click to draw, release to shoot · right click cancels a shot, else blocks',
+  },
+  {
+    id: 'flameGlove', name: 'flame glove', type: 'rapid', hand: 'R', mesh: gloveMesh, pose: 'glove',
+    holdAfter: 0.3,   // seconds the arm stays up after letting go (covers the re-press)
+    aimSpeed: 0.6,
+    zoom: 5,
+    beam: 'flame',    // what it fires (see flames.js)
+    range: 8,         // metres the flame reaches
+    hint: 'hold left click to aim · release and quickly click again to breathe fire, hold to keep going · right click stops, else blocks',
+  },
+];
+
+const approach = (v, target, rate, dt) => v + (target - v) * Math.min(1, rate * dt);
+
+// Defaults shared by every type. `p` is the player, for its button state
+// (p.primary = left held, p.secondary = right held).
+class Control {
+  constructor(def) {
+    this.def = def;
+    this.attack = -1;
+    this.struck = false;
+    this.aiming = false;
+    this.aimAmt = 0;
+    this.charge = 0;
+    this.shot = null;
+    this.firing = false;
+    this.heat = 0;
+  }
+  down(p) {}             // left pressed
+  up(p, quiet) {}        // left released (`quiet`: window lost focus; never fire)
+  cancel(p) {}           // right pressed
+  update(dt, p) {}
+  get aimView() { return false; }
+  get zoom() { return 0; }
+  get reticle() { return null; }
+  get speed() { return this.aiming ? this.def.aimSpeed ?? 1 : 1; }
+}
+
+// Sword-style: click to swing.
+class Melee extends Control {
+  constructor(def) {
+    super(def);
+    this.queued = false; // another swing asked for mid-swing
+  }
+
+  down(p) {
+    if (p.secondary) return;
+    if (this.attack < 0) this.attack = 0;
+    else if (this.attack > 0.5) this.queued = true;
+  }
+
+  update(dt) {
+    this.struck = false;
+    if (this.attack < 0) return;
+    const before = this.attack;
+    this.attack += dt / this.def.swingTime;
+    if (before < SWING_HIT && this.attack >= SWING_HIT) this.struck = true;
+    if (this.attack >= 1) {
+      this.attack = this.queued ? 0 : -1;
+      this.queued = false;
+    }
+  }
+}
+
+// Bow-style: hold to draw and aim, release to shoot once.
+class SingleShot extends Control {
+  constructor(def) {
+    super(def);
+    this.cancelled = false; // aim cancelled; wait for left to come up
+    this.loaded = false;    // a projectile is ready (an arrow on the string)
+    this.afterShot = 0;     // seconds left holding up after a shot
+  }
+
+  down() { this.cancelled = false; }
+
+  up(p, quiet) {
+    this.cancelled = false;
+    if (!this.aiming) return;
+    this.aiming = false;
+    if (quiet) return;
+    this.shot = { power: this.charge };
+    this.loaded = false;
+    // Stay up for a moment after the shot (the string hand by the cheek).
+    this.afterShot = this.def.holdAfter;
+  }
+
+  cancel() {
+    if (!this.aiming) return;
+    this.aiming = false;
+    this.cancelled = true;
+  }
+
+  update(dt, p) {
+    // Holding left raises and draws (unless that press was cancelled, or
+    // you're blocking). `shot` is picked up (and cleared) by main.js.
+    if (p.primary && !this.cancelled && !p.secondary && !this.aiming && this.afterShot <= 0.15) {
+      this.aiming = true;
+      this.loaded = true;
+    }
+    this.afterShot = Math.max(0, this.afterShot - dt);
+    if (this.aiming) this.charge = Math.min(1, this.charge + dt / this.def.drawTime);
+    else if (this.afterShot <= 0) this.charge = approach(this.charge, 0, 7, dt); // let down gently
+    if (!this.aiming && this.aimAmt < 0.3) this.loaded = false;
+    this.aimAmt = approach(this.aimAmt, this.aiming || this.afterShot > 0 ? 1 : 0, this.aiming ? 12 : 6, dt);
+  }
+
+  get aimView() { return this.aiming || this.afterShot > 0; }
+  get zoom() { return this.def.zoom * this.charge * this.aimAmt; }
+  get reticle() {
+    return this.aimAmt > 0.5 ? { close: this.charge, full: this.charge >= 1, hot: false } : null;
+  }
+}
+
+// Flame-glove-style: hold to aim; release and quickly press again to fire
+// continuously until released (or right click).
+class RapidShot extends Control {
+  constructor(def) {
+    super(def);
+    this.cancelled = false;
+    this.linger = 0;        // seconds the aim stays up after letting go
+    this.sinceUp = Infinity; // seconds since an aim was let go of
+    this.armed = false;     // that let-go can be followed by a quick re-press
+    this.tapped = false;    // this press came quickly enough: fire
+  }
+
+  down(p) {
+    this.cancelled = false;
+    this.tapped = this.armed && this.sinceUp < TAP_WINDOW && !p.secondary;
+    this.armed = false;
+    // Start right away (not next frame), so even a very quick click
+    // counts as an aim that a re-press can follow.
+    this.update(0, p);
+  }
+
+  up(p, quiet) {
+    this.cancelled = false;
+    this.tapped = false;
+    if (!this.aiming) return;
+    // Letting go never fires by itself; it just opens the re-press window.
+    this.aiming = false;
+    this.firing = false;
+    this.linger = this.def.holdAfter;
+    this.armed = !quiet;
+    this.sinceUp = 0;
+  }
+
+  cancel() {
+    this.armed = false;
+    this.tapped = false;
+    if (!this.aiming) return;
+    this.aiming = false;
+    this.firing = false;
+    this.cancelled = true;
+  }
+
+  update(dt, p) {
+    this.sinceUp += dt;
+    if (p.primary && !this.cancelled && !p.secondary && !this.aiming) {
+      this.aiming = true;
+      this.firing = this.tapped;
+      this.tapped = false;
+    }
+    this.linger = Math.max(0, this.linger - dt);
+    const up = this.aiming || this.linger > 0;
+    this.aimAmt = approach(this.aimAmt, up ? 1 : 0, this.aiming ? 12 : 6, dt);
+    this.heat = approach(this.heat, this.firing ? 1 : 0, this.firing ? 14 : 5, dt);
+  }
+
+  get aimView() { return this.aiming || this.linger > 0; }
+  get zoom() { return this.def.zoom * this.aimAmt; }
+  get reticle() {
+    return this.aimAmt > 0.5 ? { close: this.firing ? 1 : 0.55, full: this.firing, hot: this.firing } : null;
+  }
+}
+
+export const TYPES = { melee: Melee, single: SingleShot, rapid: RapidShot };
+
+export function controlFor(def) {
+  return new TYPES[def.type](def);
+}

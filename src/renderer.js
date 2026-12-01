@@ -7,6 +7,14 @@
 //                 makes them swim and warp as polygons turn
 //   fog         - per-vertex distance fog, blended toward the fog colour
 //   dither      - 4x4 ordered dither, then colour reduced to 15-bit (5 bits per channel)
+//
+// Also, the way the PS1 did them:
+//   lights      - coloured point lights (renderer.lights), worked out once per
+//                 polygon from its centre, so big floor tiles light up in
+//                 flat, blocky patches
+//   additive    - meshes flagged `additive` add their colour on top of what's
+//                 there (the PS1's B+F semi-transparency) and don't hide
+//                 what's behind them: fire, glows. Black texels add nothing.
 
 import { multiply } from './math.js';
 
@@ -31,6 +39,9 @@ export class Renderer {
     this.near = 0.1;
     this.light = normalize([0.4, 0.8, 0.5]);
     this.ambient = 0.45;
+    // Point lights, refilled each frame: { pos: [x,y,z], color: [r,g,b], radius }.
+    // Colour is added to the polygon's shade per channel (1 = full white light).
+    this.lights = [];
 
     this.view = null;
     this.proj = null;
@@ -116,14 +127,29 @@ export class Renderer {
       const wx = world[c * 3] - world[a * 3], wy = world[c * 3 + 1] - world[a * 3 + 1], wz = world[c * 3 + 2] - world[a * 3 + 2];
       const nrm = normalize([uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx]);
       const lambert = Math.max(0, nrm[0] * this.light[0] + nrm[1] * this.light[1] + nrm[2] * this.light[2]);
-      const shade = Math.min(1.2, this.ambient + lambert * 0.75);
+      let sr, sg, sb;
+      if (mesh.additive) {
+        sr = sg = sb = 1; // glowing: no lighting
+      } else {
+        sr = sg = sb = Math.min(1.2, this.ambient + lambert * 0.75);
+        for (const L of this.lights) {
+          const cx = (world[a * 3] + world[b * 3] + world[c * 3]) / 3 - L.pos[0];
+          const cy = (world[a * 3 + 1] + world[b * 3 + 1] + world[c * 3 + 1]) / 3 - L.pos[1];
+          const cz = (world[a * 3 + 2] + world[b * 3 + 2] + world[c * 3 + 2]) / 3 - L.pos[2];
+          const d2 = cx * cx + cy * cy + cz * cz;
+          if (d2 >= L.radius * L.radius) continue;
+          let k = 1 - Math.sqrt(d2) / L.radius;
+          k *= k;
+          sr += L.color[0] * k; sg += L.color[1] * k; sb += L.color[2] * k;
+        }
+      }
 
-      this.drawTriangle(viewVerts, a, b, c, mesh.texture, shade);
+      this.drawTriangle(viewVerts, a, b, c, mesh.texture, sr, sg, sb, mesh.additive);
     }
   }
 
   // Clip one view-space triangle against the near plane, project, rasterize.
-  drawTriangle(vv, a, b, c, texture, shade) {
+  drawTriangle(vv, a, b, c, texture, sr, sg, sb, additive) {
     let poly = [slice(vv, a), slice(vv, b), slice(vv, c)];
     poly = clipNear(poly, -this.near);
     if (poly.length < 3) return;
@@ -142,18 +168,21 @@ export class Renderer {
 
     // Fan-triangulate the clipped polygon.
     for (let i = 1; i < screen.length - 1; i++) {
-      this.rasterize(screen[0], screen[i], screen[i + 1], texture, shade);
+      this.rasterize(screen[0], screen[i], screen[i + 1], texture, sr, sg, sb, additive);
     }
   }
 
-  rasterize(v0, v1, v2, tex, shade) {
+  rasterize(v0, v1, v2, tex, sr, sg, sb, additive) {
     // Signed area. Front faces are CCW in NDC, which becomes negative in
     // screen space because Y is flipped. Cull the rest.
+    // Additive meshes (fire, glows) are seen from both sides.
     let area = (v1.x - v0.x) * (v2.y - v0.y) - (v2.x - v0.x) * (v1.y - v0.y);
-    if (area >= 0) return;
-    // Swap to positive orientation so the edge tests below are all >= 0.
-    const tmp = v1; v1 = v2; v2 = tmp;
-    area = -area;
+    if (area === 0 || (area > 0 && !additive)) return;
+    if (area < 0) {
+      // Swap to positive orientation so the edge tests below are all >= 0.
+      const tmp = v1; v1 = v2; v2 = tmp;
+      area = -area;
+    }
     this.stats.triangles++;
 
     const W = this.width, H = this.height;
@@ -196,16 +225,28 @@ export class Renderer {
           const b0 = w0 * inv, b1 = w1 * inv, b2 = w2 * inv;
           const iw = b0 * v0.iw + b1 * v1.iw + b2 * v2.iw;
           if (iw > depth[row]) {
-            depth[row] = iw;
             let u = b0 * u0 + b1 * u1 + b2 * u2;
             let v = b0 * t0 + b1 * t1 + b2 * t2;
             if (!affine) { u /= iw; v /= iw; }
             const tx = (u * tsize) & tmask, ty = (v * tsize) & tmask;
             const ti = (ty * tsize + tx) * 3;
-            let r = texData[ti] * shade, g = texData[ti + 1] * shade, b = texData[ti + 2] * shade;
-            if (fogOn) {
-              const f = b0 * v0.f + b1 * v1.f + b2 * v2.f;
-              r += (fr - r) * f; g += (fg - g) * f; b += (fb - b) * f;
+            let r = texData[ti] * sr, g = texData[ti + 1] * sg, b = texData[ti + 2] * sb;
+            if (additive) {
+              // Add onto what's already there; nothing is hidden behind it,
+              // so the depth isn't written. Fog fades the glow out.
+              if (r + g + b < 6) { w0 += e0dx; w1 += e1dx; w2 += e2dx; continue; }
+              if (fogOn) {
+                const k = 1 - (b0 * v0.f + b1 * v1.f + b2 * v2.f);
+                r *= k; g *= k; b *= k;
+              }
+              const old = color[row];
+              r += old & 255; g += (old >> 8) & 255; b += (old >> 16) & 255;
+            } else {
+              depth[row] = iw;
+              if (fogOn) {
+                const f = b0 * v0.f + b1 * v1.f + b2 * v2.f;
+                r += (fr - r) * f; g += (fg - g) * f; b += (fb - b) * f;
+              }
             }
             if (ditherOn) {
               const d = dt[drow | (x & 3)];

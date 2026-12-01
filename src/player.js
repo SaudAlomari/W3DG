@@ -6,15 +6,16 @@
 //   Mouse         look (click the screen to capture the mouse, Esc to release)
 //   Arrow keys    fallback: up/down move, left/right turn
 //   Shift         run
-//   Left click    sword: swing. Bow: hold to draw and aim, release to shoot.
-//                 (F does the same.)
-//   Right click   hold to block. With the bow drawn, cancels the shot.
-//   Q / wheel     switch between sword and bow
+//   Left click    use the weapon (F does the same). What that means depends
+//                 on the weapon's type: see weapons.js.
+//   Right click   hold to block. While aiming (or firing), cancels that.
+//   Q / wheel     switch weapon (sword, bow, flame glove)
 
 import { resolveCircle } from './collide.js';
-import { Character, PLAYER_LOOK, SWING_HIT } from './character.js';
-import { swordMesh } from './sword.js';
-import { bowMesh, BOW_TIPS, arrowMesh, arrowMatrix, ribbon } from './bow.js';
+import { Character, PLAYER_LOOK } from './character.js';
+import { BOW_TIPS, arrowMesh, arrowMatrix, ribbon } from './bow.js';
+import { GLOVE_TIP } from './glove.js';
+import { WEAPONS, controlFor } from './weapons.js';
 import { transformPoint } from './character.js';
 import { blobShadow, translationXZ } from './npc.js';
 
@@ -26,11 +27,7 @@ const MOUSE = 0.0025;       // radians per pixel of mouse movement
 const MAX_PITCH = 1.45;     // a bit under 90 degrees
 const BODY_TURN = 11;       // radians per second the body turns to face where it's going
 const STRIDE_WALK = 0.62, STRIDE_RUN = 1.05; // metres per step
-const SWING_TIME = 0.6;     // seconds for one sword swing
-const DRAW_TIME = 0.75;     // seconds to pull the bow to full draw
-const SHOT_HOLD = 0.35;     // seconds the bow stays up after a shot
-const AIM_SPEED = 0.5, BLOCK_SPEED = 0.6; // walking speed while aiming / blocking
-export const WEAPONS = ['sword', 'bow'];
+const BLOCK_SPEED = 0.6;    // walking speed while blocking
 // First person: the body is drawn this far behind the eye, so the camera
 // sits where the face would be (in front of the chest) instead of inside
 // the neck. Looking down pushes it a bit further so you see your chest and
@@ -51,23 +48,14 @@ export class Player {
     this.bob = 0;           // head-bob phase
     // Body (seen in third person). heading 0 faces +Z, like the NPCs.
     this.character = new Character(PLAYER_LOOK);
-    this.weapon = 'sword';
-    this.character.hold(swordMesh(), 'R');
-    this.attack = -1;       // swing progress 0..1, or -1 when not swinging
-    this.queued = false;    // another swing asked for mid-swing
-    this.struck = false;    // true on the frame the blade cuts
-    // Blocking and the bow.
+    // The weapon in hand (an entry of WEAPONS) and its controller, which
+    // holds the button logic for that weapon's type (see weapons.js).
     this.primary = false;   // left mouse (or F) is held
     this.secondary = false; // right mouse is held
     this.blockAmt = 0;      // 0..1, eased in and out of the guard pose
-    this.aiming = false;    // bow raised and drawing
-    this.cancelled = false; // aim cancelled; wait for left mouse to come up
-    this.drawAmt = 0;       // 0..1 how far the string is pulled
-    this.loaded = false;    // an arrow is on the string
-    this.aimAmt = 0;        // 0..1 how far the bow is raised
-    this.afterShot = 0;     // seconds left holding the bow up after a shot
-    this.shot = null;       // set on the frame an arrow is loosed: { power }
     this.nock = null;       // world position of the nocked arrow's end (from draw)
+    this.muzzle = null;     // world position fire comes out of (from draw)
+    this.equip(WEAPONS[0]);
     this.heading = this.yaw + Math.PI;
     this.walk = 0;          // idle/walk blend
     this.run = 0;           // walk/run blend
@@ -128,64 +116,44 @@ export class Player {
     });
   }
 
-  // Left mouse / F pressed: swing the sword, or start drawing the bow.
+  // Left mouse / F pressed / released, right mouse pressed: passed to the
+  // weapon's controller. `quiet` lets go without firing (e.g. the window
+  // lost focus). Right click cancels any aim, then blocks while held.
   primaryDown() {
     this.primary = true;
-    this.cancelled = false;
-    if (this.weapon === 'sword' && !this.secondary) this.swing();
+    this.control.down(this);
   }
 
-  // Left mouse / F released: with the bow drawn, loose the arrow. `quiet`
-  // lets go without shooting (e.g. the window lost focus).
   primaryUp(quiet = false) {
     this.primary = false;
-    this.cancelled = false;
-    if (this.aiming) {
-      this.aiming = false;
-      if (quiet) return;
-      this.shot = { power: this.drawAmt };
-      this.loaded = false;
-      // The string snaps forward (nothing is nocked now) but the drawing
-      // hand stays back by the cheek for a moment, then both come down.
-      this.afterShot = SHOT_HOLD;
-    }
+    this.control.up(this, quiet);
   }
 
-  // Right mouse pressed: with the bow drawn, cancel the shot (the arrow is
-  // let down, not loosed). Otherwise (and from then on while held) block.
   secondaryDown() {
     this.secondary = true;
-    if (this.aiming) {
-      this.aiming = false;
-      this.cancelled = true;
-    }
+    this.control.cancel(this);
   }
 
   switchWeapon(step) {
     const i = (WEAPONS.indexOf(this.weapon) + step + WEAPONS.length) % WEAPONS.length;
-    this.weapon = WEAPONS[i];
-    this.character.hold(this.weapon === 'bow' ? bowMesh() : swordMesh(), this.weapon === 'bow' ? 'L' : 'R');
-    this.attack = -1;
-    this.queued = false;
-    this.aiming = false;
-    this.drawAmt = 0;
-    this.aimAmt = 0;
-    this.afterShot = 0;
-    this.loaded = false;
-    this.cancelled = this.primary; // don't start drawing on a held button
+    this.equip(WEAPONS[i]);
   }
 
-  // Start a swing, or queue the next one if we're already late in this one.
-  swing() {
-    if (this.attack < 0) this.attack = 0;
-    else if (this.attack > 0.5) this.queued = true;
+  equip(def) {
+    this.weapon = def;
+    this.control = controlFor(def);
+    this.control.cancelled = this.primary; // don't start aiming on a held button
+    this.character.hold(def.mesh(), def.hand);
   }
 
-  // True while the camera should be in the shoulder view for aiming: drawing,
-  // and for a moment after the shot so you can watch it go.
-  get aimView() {
-    return this.weapon === 'bow' && (this.aiming || this.afterShot > 0);
-  }
+  // Read-outs of the weapon's state, for main.js and the HUD.
+  get attack() { return this.control.attack; }
+  get aiming() { return this.control.aiming; }
+  get aimAmt() { return this.control.aimAmt; }
+  get drawAmt() { return this.control.charge; }
+  // True while the camera should be in the shoulder view for aiming
+  // (including a moment after a shot or after letting go).
+  get aimView() { return this.control.aimView; }
 
   get blocking() {
     return this.secondary && !this.aiming;
@@ -198,32 +166,11 @@ export class Player {
   update(dt, colliders) {
     const k = this.keys;
     this.time += dt;
-    this.struck = false;
-    if (this.attack >= 0) {
-      const before = this.attack;
-      this.attack += dt / SWING_TIME;
-      if (before < SWING_HIT && this.attack >= SWING_HIT) this.struck = true;
-      if (this.attack >= 1) {
-        this.attack = this.queued ? 0 : -1;
-        this.queued = false;
-      }
-    }
-    // Bow: holding left mouse raises and draws it (unless that press was
-    // cancelled, or you're blocking). `shot` is set by primaryUp() and
-    // picked up (and cleared) by main.js.
-    if (this.weapon === 'bow' && this.primary && !this.cancelled && !this.secondary && !this.aiming && this.afterShot <= 0.15) {
-      this.aiming = true;
-      this.loaded = true;   // an arrow is nocked as the bow comes up
-    }
-    this.afterShot = Math.max(0, this.afterShot - dt);
-    if (this.aiming) this.drawAmt = Math.min(1, this.drawAmt + dt / DRAW_TIME);
-    else if (this.afterShot <= 0) this.drawAmt = approach(this.drawAmt, 0, 7, dt); // let down gently
-    if (!this.aiming && this.aimAmt < 0.3) this.loaded = false;
-    this.aimAmt = approach(this.aimAmt, this.aiming || this.afterShot > 0 ? 1 : 0, this.aiming ? 12 : 6, dt);
+    this.control.update(dt, this);
     this.blockAmt = approach(this.blockAmt, this.blocking ? 1 : 0, 14, dt);
 
     const ox = this.x, oz = this.z;
-    const slowed = this.aiming ? AIM_SPEED : this.blocking ? BLOCK_SPEED : 1;
+    const slowed = this.aiming ? this.control.speed : this.blocking ? BLOCK_SPEED : 1;
     const running = (k.has('ShiftLeft') || k.has('ShiftRight')) && slowed === 1;
     if (k.has('ArrowLeft')) this.yaw += TURN * dt;
     if (k.has('ArrowRight')) this.yaw -= TURN * dt;
@@ -291,12 +238,19 @@ export class Player {
     this.character.pose({
       walk: this.walk, run: this.run, phase: this.phase, time: this.time,
       headYaw: this.headYaw, headPitch: -this.pitch * 0.45, seed: PLAYER_LOOK.seed,
-      attack: this.attack, weapon: this.weapon, block: this.blockAmt,
-      aim: this.aimAmt, draw: this.drawAmt, aimPitch: this.pitch,
+      attack: this.attack, weapon: this.weapon.pose, block: this.blockAmt,
+      aim: this.aimAmt, draw: this.drawAmt, fire: this.control.heat, aimPitch: this.pitch,
     });
     // First person: swing the bow arm a little further left, so the bow
     // sits beside the reticle instead of over it.
-    if (this.weapon === 'bow') this.character.joint.armL.rot[1] += 0.22 * firstPerson * this.aimAmt * (1 - this.blockAmt);
+    if (this.weapon.pose === 'bow') this.character.joint.armL.rot[1] += 0.22 * firstPerson * this.aimAmt * (1 - this.blockAmt);
+    // Same for the glove: hold it out lower and to the right, so it doesn't
+    // fill the middle of the screen and the fire crosses into view.
+    if (this.weapon.pose === 'glove') {
+      const k = firstPerson * this.aimAmt * (1 - this.blockAmt);
+      this.character.joint.armR.rot[1] -= 0.3 * k;
+      this.character.joint.armR.rot[0] += 0.14 * k;
+    }
     const down = Math.max(0, -this.pitch) / MAX_PITCH;
     // Walking and running lean the chest forward (see Character.pose), so
     // pull back by about that much to keep it out from under the camera.
@@ -304,7 +258,8 @@ export class Player {
     const back = firstPerson * (FP_BACK + FP_BACK_DOWN * down * down * down + lean);
     const bx = this.x - Math.sin(this.heading) * back, bz = this.z - Math.cos(this.heading) * back;
     this.character.draw(renderer, bx, bz, this.heading, 0, hideHead ? NO_HEAD : null);
-    if (this.weapon === 'bow') this.drawString(renderer, eye ?? this.eye());
+    if (this.weapon.strung) this.drawString(renderer, eye ?? this.eye());
+    this.muzzle = this.weapon.beam ? transformPoint(this.character.joint.held.world, GLOVE_TIP) : null;
   }
 
   // The bowstring runs tip to nock to tip. While aiming the nock is in the
@@ -315,7 +270,7 @@ export class Player {
     const top = transformPoint(bow, BOW_TIPS[0]), bottom = transformPoint(bow, BOW_TIPS[1]);
     const rest = transformPoint(bow, [0, 0, BOW_TIPS[0][2]]);
     const grip = transformPoint(bow, [0, 0.04, 0.01]);
-    const nocked = this.loaded;
+    const nocked = this.control.loaded;
     let nock = rest;
     if (nocked) {
       const hand = this.character.handR();

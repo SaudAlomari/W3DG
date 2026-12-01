@@ -10,6 +10,7 @@ import { NPC } from './npc.js';
 import { LOOKS } from './character.js';
 import { ViewCamera, VIEWS, VIEW_NAMES } from './camera.js';
 import { Arrows, rayDistance, GRAVITY } from './arrows.js';
+import { Flames } from './flames.js';
 
 const canvas = document.getElementById('screen');
 const renderer = new Renderer(canvas);
@@ -18,12 +19,13 @@ renderer.fog.far = 20;
 
 const scene = buildScene();
 const player = new Player(canvas, scene.spawn);
-const FOV = 65, AIM_ZOOM = 12; // degrees; drawing the bow narrows the view a little
+const FOV = 65; // degrees; aiming narrows it a little (weapon.zoom)
 const projFor = (deg) => perspective((deg * Math.PI) / 180, canvas.width / canvas.height, renderer.near, 100);
 let fov = FOV;
 const worldModel = identity();
 const view = new ViewCamera();
 const arrows = new Arrows();
+const flames = new Flames();
 
 // The cast: one waiting near the spawn point so you meet them straight away,
 // and two more out in the courtyard.
@@ -46,8 +48,8 @@ function updateHud(fps) {
   const look = player.locked ? 'Esc frees mouse' : 'click to look';
   hud.innerHTML =
     Object.entries(toggles).map(([c, n]) => flag(c, n)).join(' ') +
-    ` <span class="dim">[V] view ${VIEWS.indexOf(view.mode) + 1}: ${VIEW_NAMES[view.mode]} · [Q] ${player.weapon} · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
-    `<br><span class="dim">WASD move · Shift run · mouse look (${look}) · ${player.weapon === 'bow' ? 'hold left click to draw, release to shoot · right click cancels a shot, else blocks' : 'left click / F swing · hold right click to block'} · Q / wheel switch weapon</span>`;
+    ` <span class="dim">[V] view ${VIEWS.indexOf(view.mode) + 1}: ${VIEW_NAMES[view.mode]} · [Q] ${player.weapon.name} · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
+    `<br><span class="dim">WASD move · Shift run · mouse look (${look}) · ${player.weapon.hint} · Q / wheel switch weapon</span>`;
 }
 
 window.addEventListener('keydown', (e) => {
@@ -75,13 +77,34 @@ function loose(power, eye, f) {
   arrows.fire(from, [d[0] / len * speed, d[1] / len * speed + GRAVITY * t / 2, d[2] / len * speed]);
 }
 
+// Where the middle of the screen is pointing, up to `reach` metres past the
+// camera: the thing under the reticle, or that far along the aim.
+function aimPoint(eye, f, reach) {
+  const start = view.distance + 0.3;
+  const dist = rayDistance(eye, f, scene, npcs, start, start + reach);
+  return [eye[0] + f[0] * dist, eye[1] + f[1] * dist, eye[2] + f[2] * dist];
+}
+
+// Breathe fire this frame: from the glove towards what the reticle is over.
+function breathe(dt, eye, f) {
+  const w = player.weapon;
+  const from = player.muzzle ?? player.eye();
+  const target = aimPoint(eye, f, w.range);
+  let d = [target[0] - from[0], target[1] - from[1], target[2] - from[2]];
+  const len = Math.hypot(...d);
+  d = [d[0] / len, d[1] / len, d[2] / len];
+  // Something right in your face: just go straight along the aim.
+  if (len < 0.5 || d[0] * f[0] + d[1] * f[1] + d[2] * f[2] < 0.3) d = f;
+  flames.fire(from, d, w.range, dt, scene, npcs);
+}
+
 // Aim reticle: four short ticks round the centre that close in as the
-// string comes back, plus a centre dot once at full draw.
-function reticle(draw) {
+// weapon is readied (`close` 0..1), a centre dot when `full`, and orange
+// while firing (`hot`).
+function reticle({ close, full, hot }) {
   const W = renderer.width, cx = W >> 1, cy = renderer.height >> 1;
-  const gap = Math.round(3 + 7 * (1 - draw));
-  const full = draw >= 1;
-  const light = full ? 0xffb0f0ff : 0xffe8f0f0, dark = 0xff202020;
+  const gap = Math.round(3 + 7 * (1 - close));
+  const light = hot ? (time * 20 & 1 ? 0xff40a0ff : 0xff70d0ff) : full ? 0xffb0f0ff : 0xffe8f0f0, dark = 0xff202020;
   const put = (x, y, c) => { renderer.color[y * W + x] = c; };
   for (let i = 0; i < 4; i++) {
     put(cx - gap - i, cy, light); put(cx + gap + i, cy, light);
@@ -104,12 +127,13 @@ function frame(now) {
     playerCollider.z = player.z;
     const dynamic = [playerCollider, ...npcs.map((n) => n.collider)];
     for (const npc of npcs) npc.update(dt, scene.colliders, dynamic, player);
-    if (player.struck) {
-      // Anyone in a wedge in front of you, within sword reach, gets hit.
+    if (player.control.struck) {
+      // Anyone in a wedge in front of you, within reach, gets hit.
+      const { reach, arc } = player.weapon;
       for (const npc of npcs) {
         const dx = npc.x - player.x, dz = npc.z - player.z, d = Math.hypot(dx, dz);
         const off = Math.atan2(Math.sin(Math.atan2(dx, dz) - player.heading), Math.cos(Math.atan2(dx, dz) - player.heading));
-        if (d < 1.9 && Math.abs(off) < 1.1) npc.hit(dx / d, dz / d);
+        if (d < reach && Math.abs(off) < arc) npc.hit(dx / d, dz / d);
       }
     }
     arrows.update(dt, scene, npcs);
@@ -120,9 +144,16 @@ function frame(now) {
   player.view = view.active;
   const cam = view.update(paused ? 0 : dt, player, scene);
   const eye = cam.eye, f = cam.forward;
-  if (player.shot && !paused) loose(player.shot.power, eye, f);
-  player.shot = null;
-  fov += (FOV - AIM_ZOOM * player.drawAmt * player.aimAmt - fov) * Math.min(1, dt * 10);
+  const control = player.control;
+  if (control.shot && !paused) loose(control.shot.power, eye, f);
+  control.shot = null;
+  // Fire only once the arm is up, so it doesn't come out of a lowered hand.
+  const firing = !paused && control.firing && control.aimAmt > 0.6;
+  if (firing) breathe(dt, eye, f);
+  if (!paused) flames.update(dt, scene, npcs, firing);
+  renderer.lights.length = 0;
+  flames.lights(renderer.lights);
+  fov += (FOV - control.zoom - fov) * Math.min(1, dt * 10);
   renderer.setCamera(lookAt(eye, [eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]]), projFor(fov));
 
   renderer.clear();
@@ -132,7 +163,8 @@ function frame(now) {
   player.draw(renderer, cam.firstPerson, cam.hideHead, eye);
   arrows.draw(renderer);
   renderer.drawMesh(scene.floater, multiply(translation(0, 1.9 + Math.sin(time * 1.5) * 0.12, 0), spin));
-  if (player.weapon === 'bow' && player.aimAmt > 0.5) reticle(player.drawAmt);
+  flames.draw(renderer); // last: it's added on top of everything else
+  if (control.reticle) reticle(control.reticle);
   renderer.present();
 
   frames++;
@@ -145,4 +177,4 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // Small hook for automated checks: lets a test place the camera directly.
-window.__w3dg = { player, renderer, scene, npcs, view, arrows, setPaused: (p) => { paused = p; } };
+window.__w3dg = { player, renderer, scene, npcs, view, arrows, flames, setPaused: (p) => { paused = p; } };
