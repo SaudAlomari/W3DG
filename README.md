@@ -26,7 +26,9 @@ Click the game screen to capture the mouse; press Esc to let it go.
 | Arrow keys     | Fallback: up/down move, left/right turn            |
 | Shift          | Run                                                |
 | V              | Cycle views: 1 first person, 2 shoulder (locked, turns with the mouse), 3 free third person |
-| Left click / F | Swing the sword                                    |
+| Left click / F | Sword: swing. Bow: hold to draw and aim, release to shoot (aiming from view 3 moves the camera to the shoulder until the shot is done) |
+| Right click    | Hold to block. With the bow drawn, cancels the shot instead |
+| Q / mouse wheel | Switch between sword and bow                      |
 | 1              | Toggle vertex jitter (snap to whole pixels)        |
 | 2              | Toggle affine texture mapping (off = perspective-correct) |
 | 3              | Toggle distance fog                                |
@@ -44,6 +46,8 @@ Click the game screen to capture the mouse; press Esc to let it go.
 - `src/player.js`: player movement, mouse look and the player's visible body
 - `src/camera.js`: the three views (first person, locked shoulder cam, free chase cam); third-person cameras pull in to avoid walls
 - `src/sword.js`: the sword model and its painted texture
+- `src/bow.js`: the bow and arrow models, their texture, and the bowstring
+- `src/arrows.js`: arrows in flight (gravity, hits) and arrows stuck in walls and people
 - `src/collide.js`: ground-plane collision shared by the player and NPCs
 - `src/character.js`: humanoid characters built from code (bone hierarchy, painted texture atlas, idle, walk and run animation)
 - `src/npc.js`: wandering NPCs that stop to watch you when you get close

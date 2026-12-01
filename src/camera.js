@@ -37,6 +37,13 @@ export class ViewCamera {
     this.reachSide = 1; // unobstructed fraction of the sideways leg (smoothed)
     this.reach = 1;     // unobstructed fraction of the backward leg (smoothed)
     this.distance = 0;  // current head-to-camera distance
+    this.aiming = false;
+  }
+
+  // The view actually in use. Aiming the bow from the free view borrows the
+  // shoulder view (main.js sets `aiming`); the chosen mode comes back after.
+  get active() {
+    return this.aiming && this.mode === 'free' ? 'shoulder' : this.mode;
   }
 
   get third() {
@@ -57,7 +64,8 @@ export class ViewCamera {
     // Shoulder <-> free slides between the two offsets. Coming out of first
     // person, jump straight to the target view's offsets (the blend above
     // already animates that) so it doesn't swing through the other one.
-    const tightTarget = this.mode === 'shoulder' ? 1 : this.mode === 'free' ? 0 : this.tight;
+    const mode = this.active;
+    const tightTarget = mode === 'shoulder' ? 1 : mode === 'free' ? 0 : this.tight;
     this.tight = this.blend === 0 ? tightTarget : approach(this.tight, tightTarget, 6, dt);
     if (Math.abs(this.tight - tightTarget) < 0.002) this.tight = tightTarget;
 
