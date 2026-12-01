@@ -63,7 +63,7 @@ one more entry there.
 - `src/arrows.js`: arrows in flight (gravity, hits) and arrows stuck in walls and people
 - `src/weapons.js`: the weapon list and the three weapon types (melee, single shot, rapid shot)
 - `src/glove.js`: the flame glove model and its texture
-- `src/flames.js`: the glove's fire (flickering flame line, additive flame sprites, warm light, flinching whoever it touches)
+- `src/flames.js`: the glove's fire (additive flame sprites, warm light, flinching whoever it touches; an optional bright line, unused for now)
 - `src/collide.js`: ground-plane collision shared by the player and NPCs
 - `src/character.js`: humanoid characters built from code (bone hierarchy, painted texture atlas, idle, walk and run animation)
 - `src/npc.js`: wandering NPCs that stop to watch you when you get close

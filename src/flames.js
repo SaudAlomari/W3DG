@@ -6,9 +6,11 @@
 // camera, painted with a few hand-made flame frames, blended additively (see
 // renderer.js), so where they overlap near the hand they burn out to white.
 //
-//   core   the "line": a ribbon from the glove to whatever the flame first
-//          touches (or its full range), rebuilt every frame with its middle
-//          wobbling, so it stops dead at walls and follows the aim exactly.
+//   core   the "line": where the flame first touches something (or its
+//          full range), worked out every frame along the exact aim. It
+//          places the light and decides who gets burnt. It can also be
+//          drawn as a bright wobbling ribbon (`showLine`); the flame glove
+//          leaves that off, but a spark or lightning effect could use it.
 //   puffs  sprites shot out of the glove that swell, cool from white-yellow
 //          through orange to red, drift up, and spread out when they hit
 //          something. They lag the aim a touch, so sweeping leaves a trail.
@@ -83,7 +85,9 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
 const norm = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
 
 export class Flames {
-  constructor() {
+  // `showLine`: draw the core as a bright ribbon as well as the puffs.
+  constructor({ showLine = false } = {}) {
+    this.showLine = showLine;
     puffTex = puffTex || puffTexture();
     coreTex = coreTex || coreTexture();
     this.puffs = [];     // { p, v, age, life, size, seed, splat }
@@ -188,7 +192,7 @@ export class Flames {
       -(v[4] * v[12] + v[5] * v[13] + v[6] * v[14]),
       -(v[8] * v[12] + v[9] * v[13] + v[10] * v[14]),
     ];
-    if (this.core) renderer.drawMesh(this.coreMesh(eye), IDENTITY);
+    if (this.core && this.showLine) renderer.drawMesh(this.coreMesh(eye), IDENTITY);
     if (this.puffs.length) renderer.drawMesh(this.puffMesh(right, up), IDENTITY);
   }
 
