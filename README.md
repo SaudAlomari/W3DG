@@ -17,13 +17,19 @@ then open http://localhost:8000.
 
 ## Controls (test scene)
 
-| Key   | Toggle                                               |
-|-------|------------------------------------------------------|
-| J     | Vertex jitter (snap to whole pixels)                 |
-| A     | Affine texture mapping (off = perspective-correct)   |
-| F     | Distance fog                                         |
-| D     | Ordered dither + 15-bit colour                       |
-| Space | Pause                                                |
+Click the game screen to capture the mouse; press Esc to let it go.
+
+| Key            | Action                                             |
+|----------------|----------------------------------------------------|
+| W A S D        | Move and strafe                                    |
+| Mouse          | Look around                                        |
+| Arrow keys     | Fallback: up/down move, left/right turn            |
+| Shift          | Run                                                |
+| 1              | Toggle vertex jitter (snap to whole pixels)        |
+| 2              | Toggle affine texture mapping (off = perspective-correct) |
+| 3              | Toggle distance fog                                |
+| 4              | Toggle ordered dither + 15-bit colour              |
+| P              | Pause                                              |
 
 ## Layout
 
@@ -31,5 +37,7 @@ then open http://localhost:8000.
 - `src/renderer.js`: software rasterizer (near clipping, culling, depth, fog, dither)
 - `src/math.js`: matrix helpers
 - `src/texture.js`: procedural textures
-- `src/mesh.js`: models built from code
-- `src/main.js`: the current test scene and game loop
+- `src/mesh.js`: models built from code (boxes, prisms, panels split into small quads)
+- `src/scene.js`: the current test scene (layout, objects, colliders)
+- `src/player.js`: first-person movement, mouse look and collision
+- `src/main.js`: game loop, HUD and effect toggles
