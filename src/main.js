@@ -1,9 +1,12 @@
-// Step 2: a foggy courtyard you can walk around in first person.
+// Step 3: the foggy courtyard, now with a few code-built characters
+// wandering around in it.
 
 import { Renderer } from './renderer.js';
 import { perspective, lookAt, multiply, identity, translation, rotationX, rotationY } from './math.js';
 import { buildScene } from './scene.js';
 import { Player } from './player.js';
+import { NPC } from './npc.js';
+import { LOOKS } from './character.js';
 
 const canvas = document.getElementById('screen');
 const renderer = new Renderer(canvas);
@@ -14,6 +17,15 @@ const scene = buildScene();
 const player = new Player(canvas, scene.spawn);
 const proj = perspective((65 * Math.PI) / 180, canvas.width / canvas.height, renderer.near, 100);
 const worldModel = identity();
+
+// The cast: one waiting near the spawn point so you meet them straight away,
+// and two more out in the courtyard.
+const npcs = [
+  new NPC(LOOKS[0], 2.2, 11.5, 0.3, 1.0),
+  new NPC(LOOKS[1], -4, 12, 2.2, 0.95),
+  new NPC(LOOKS[2], 10, -1, -1.2, 1.04),
+];
+const playerCollider = { type: 'circle', x: 0, z: 0, r: 0.35 };
 
 // Number keys toggle PS1 effects so the director can compare looks.
 // (Letters are taken by WASD now.)
@@ -43,7 +55,11 @@ function frame(now) {
   last = now;
   if (!paused) {
     time += dt;
-    player.update(dt, scene.colliders);
+    player.update(dt, scene.colliders.concat(npcs.map((n) => n.collider)));
+    playerCollider.x = player.x;
+    playerCollider.z = player.z;
+    const dynamic = [playerCollider, ...npcs.map((n) => n.collider)];
+    for (const npc of npcs) npc.update(dt, scene.colliders, dynamic, player);
   }
 
   const eye = player.eye(), f = player.forward();
@@ -52,6 +68,7 @@ function frame(now) {
   renderer.clear();
   for (const obj of scene.objects) renderer.drawMesh(obj, worldModel);
   const spin = multiply(rotationY(time * 0.9), rotationX(time * 0.6));
+  for (const npc of npcs) npc.draw(renderer);
   renderer.drawMesh(scene.floater, multiply(translation(0, 1.9 + Math.sin(time * 1.5) * 0.12, 0), spin));
   renderer.present();
 
@@ -65,4 +82,4 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // Small hook for automated checks: lets a test place the camera directly.
-window.__w3dg = { player, renderer, scene };
+window.__w3dg = { player, renderer, scene, npcs };

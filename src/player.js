@@ -6,6 +6,8 @@
 //   Arrow keys    fallback: up/down move, left/right turn
 //   Shift         run
 
+import { resolveCircle } from './collide.js';
+
 const EYE_HEIGHT = 1.6;
 const RADIUS = 0.35;        // how close the player's body can get to things
 const WALK = 3.2, RUN = 6;  // metres per second
@@ -78,44 +80,9 @@ export class Player {
     }
   }
 
-  // Push the player's circle out of every collider it overlaps. A few passes
-  // settle corners where two colliders meet. Pushing out along the shortest
-  // direction is what makes the player slide along walls instead of sticking.
+  // Push the player out of anything it overlaps (see collide.js).
   resolve(colliders) {
-    for (let pass = 0; pass < 3; pass++) {
-      let moved = false;
-      for (const c of colliders) {
-        if (c.type === 'circle') {
-          const dx = this.x - c.x, dz = this.z - c.z;
-          const min = c.r + RADIUS, d2 = dx * dx + dz * dz;
-          if (d2 < min * min) {
-            const d = Math.sqrt(d2) || 1e-4;
-            this.x = c.x + (dx / d) * min;
-            this.z = c.z + (dz / d) * min;
-            moved = true;
-          }
-        } else {
-          const cx = Math.max(c.x0, Math.min(this.x, c.x1));
-          const cz = Math.max(c.z0, Math.min(this.z, c.z1));
-          const dx = this.x - cx, dz = this.z - cz, d2 = dx * dx + dz * dz;
-          if (d2 >= RADIUS * RADIUS) continue;
-          if (d2 > 1e-10) {
-            const d = Math.sqrt(d2);
-            this.x = cx + (dx / d) * RADIUS;
-            this.z = cz + (dz / d) * RADIUS;
-          } else {
-            // Centre is inside the box: leave through the nearest side.
-            const out = [
-              [this.x - c.x0, c.x0 - RADIUS, null], [c.x1 - this.x, c.x1 + RADIUS, null],
-              [this.z - c.z0, null, c.z0 - RADIUS], [c.z1 - this.z, null, c.z1 + RADIUS],
-            ].sort((a, b) => a[0] - b[0])[0];
-            if (out[1] !== null) this.x = out[1]; else this.z = out[2];
-          }
-          moved = true;
-        }
-      }
-      if (!moved) break;
-    }
+    resolveCircle(this, RADIUS, colliders);
   }
 
   eye() {
