@@ -51,7 +51,7 @@ export class Player {
     this.phase = 0;         // walk-cycle phase
     this.time = 0;
     this.headYaw = 0;
-    this.thirdPerson = false; // set by main.js; changes how the body turns
+    this.view = 'first';    // set by main.js: 'first' | 'shoulder' | 'free'; changes how the body turns
     this.keys = new Set();
     this.canvas = canvas;
 
@@ -129,16 +129,19 @@ export class Player {
         this.resolve(colliders);
       }
       this.bob += Math.hypot(dx, dz) * 2.8; // phase advances with distance walked
-      // Third person: the body turns to face the way it's moving.
-      if (this.thirdPerson) this.turnBody(Math.atan2(dx, dz), dt);
+      // Free third person: the body turns to face the way it's moving.
+      if (this.view === 'free') this.turnBody(Math.atan2(dx, dz), dt);
     } else {
       // Ease the bob back to rest.
       this.bob += (Math.round(this.bob / Math.PI) * Math.PI - this.bob) * Math.min(1, dt * 8);
     }
-    // First person: the body always faces where you look. Third person:
-    // swinging turns you to face where the camera aims.
-    if (!this.thirdPerson) this.heading = wrap(this.yaw + Math.PI);
-    else if (this.attack >= 0) this.turnBody(this.yaw + Math.PI, dt * 1.5);
+    // First person: the body always faces where you look. Shoulder view:
+    // same, but turned quickly rather than snapped, so switching in from the
+    // free view swings the body round instead of popping. Free view: the body
+    // keeps whatever way it faces, swings included (they go where you face,
+    // not where the camera points).
+    if (this.view === 'first') this.heading = wrap(this.yaw + Math.PI);
+    else if (this.view === 'shoulder') this.turnBody(this.yaw + Math.PI, dt * 3);
 
     // Animation, driven by distance actually covered so feet don't slide
     // along walls.

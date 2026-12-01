@@ -1,6 +1,13 @@
-// View camera: first person, or an over-the-shoulder chase camera.
+// View camera. Three views, cycled with V:
 //
-// In third person the camera sits behind the player and a little to the
+//   1  First person: out of your own eyes.
+//   2  Shoulder (locked third person): a close camera just off the right
+//      shoulder. The body always faces where the camera looks, so moving
+//      works exactly like first person (A/D strafe, mouse turns you).
+//   3  Free third person: a wider chase camera; the body turns to face the
+//      way it's walking, independent of the camera.
+//
+// In both third-person views the camera sits behind the player and to the
 // right, looking the same way the mouse aims. A path is marched from the
 // player's head out to where the camera wants to be; if it hits a wall (or
 // the ground, or the hut's roof from inside) the camera is pulled in to just
@@ -10,9 +17,11 @@
 // Switching views slides the camera along that same ray rather than
 // cutting, so you see yourself step out of (or into) your own head.
 
-const BACK = 2.7;     // metres behind the head
-const SIDE = 0.55;    // metres to the right (over the right shoulder)
-const UP = 0.3;       // metres above the head
+// Camera offsets from the head, per third-person view (metres).
+const FREE = { back: 2.7, side: 0.55, up: 0.3 };
+const SHOULDER = { back: 1.75, side: 0.5, up: 0.2 };
+export const VIEWS = ['first', 'shoulder', 'free'];
+export const VIEW_NAMES = { first: 'first person', shoulder: 'shoulder', free: 'free third person' };
 const RADIUS = 0.15;  // how close the camera may get to a surface (just over the near plane)
 const STEP = 0.05;    // ray-march step, metres
 const MIN_BODY = 0.3;  // closer than this and the head is hidden (the camera would be inside it)
@@ -22,15 +31,21 @@ const smooth = (t) => t * t * (3 - 2 * t);
 
 export class ViewCamera {
   constructor() {
-    this.third = false;
+    this.mode = 'first';
     this.blend = 0;     // 0 = first person, 1 = third person (animated)
+    this.tight = 0;     // 0 = free camera offsets, 1 = shoulder offsets (animated)
     this.reachSide = 1; // unobstructed fraction of the sideways leg (smoothed)
     this.reach = 1;     // unobstructed fraction of the backward leg (smoothed)
     this.distance = 0;  // current head-to-camera distance
   }
 
-  toggle() {
-    this.third = !this.third;
+  get third() {
+    return this.mode !== 'first';
+  }
+
+  // Next view in the cycle: first -> shoulder -> free -> first.
+  cycle() {
+    this.mode = VIEWS[(VIEWS.indexOf(this.mode) + 1) % VIEWS.length];
   }
 
   // Returns { eye, forward, firstPerson, hideHead }. The body is always
@@ -39,6 +54,12 @@ export class ViewCamera {
   update(dt, player, scene) {
     this.blend = approach(this.blend, this.third ? 1 : 0, 7, dt);
     if (Math.abs(this.blend - (this.third ? 1 : 0)) < 0.002) this.blend = this.third ? 1 : 0;
+    // Shoulder <-> free slides between the two offsets. Coming out of first
+    // person, jump straight to the target view's offsets (the blend above
+    // already animates that) so it doesn't swing through the other one.
+    const tightTarget = this.mode === 'shoulder' ? 1 : this.mode === 'free' ? 0 : this.tight;
+    this.tight = this.blend === 0 ? tightTarget : approach(this.tight, tightTarget, 6, dt);
+    if (Math.abs(this.tight - tightTarget) < 0.002) this.tight = tightTarget;
 
     const head = player.eye(this.blend);
     const f = player.forward();
@@ -51,6 +72,10 @@ export class ViewCamera {
     // the shoulder), then straight back along the aim. Marching the two legs
     // separately means that with your back to a wall the camera still sits
     // beside your head instead of filling the screen with the back of it.
+    const t = smooth(this.tight);
+    const BACK = FREE.back + (SHOULDER.back - FREE.back) * t;
+    const SIDE = FREE.side + (SHOULDER.side - FREE.side) * t;
+    const UP = FREE.up + (SHOULDER.up - FREE.up) * t;
     const sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
     const side = [cy * SIDE, UP, -sy * SIDE];
     const back = [-f[0] * BACK, -f[1] * BACK, -f[2] * BACK];
