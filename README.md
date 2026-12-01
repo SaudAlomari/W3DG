@@ -39,5 +39,8 @@ Click the game screen to capture the mouse; press Esc to let it go.
 - `src/texture.js`: procedural textures
 - `src/mesh.js`: models built from code (boxes, prisms, panels split into small quads)
 - `src/scene.js`: the current test scene (layout, objects, colliders)
-- `src/player.js`: first-person movement, mouse look and collision
+- `src/player.js`: first-person movement and mouse look
+- `src/collide.js`: ground-plane collision shared by the player and NPCs
+- `src/character.js`: humanoid characters built from code (bone hierarchy, painted texture atlas, idle and walk animation)
+- `src/npc.js`: wandering NPCs that stop to watch you when you get close
 - `src/main.js`: game loop, HUD and effect toggles

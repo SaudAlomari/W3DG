@@ -17,7 +17,7 @@ export class Texture {
 }
 
 // Deterministic integer hash -> [0, 1).
-function hash(x, y, seed) {
+export function hash(x, y, seed) {
   let h = (x * 374761393 + y * 668265263 + seed * 2246822519) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   h ^= h >>> 16;
@@ -36,7 +36,7 @@ function valueNoise(x, y, period, seed) {
 }
 
 // A few octaves of tileable noise, roughly in [0, 1).
-function fbm(u, v, baseCells, seed, octaves = 3) {
+export function fbm(u, v, baseCells, seed, octaves = 3) {
   let sum = 0, amp = 0.5, norm = 0, cells = baseCells;
   for (let o = 0; o < octaves; o++) {
     sum += valueNoise(u * cells, v * cells, cells, seed + o * 17) * amp;
