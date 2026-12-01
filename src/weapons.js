@@ -273,6 +273,13 @@ class RapidShot extends Control {
   }
 }
 
+// Empty hands that never fight (weak NPCs): no model, arms hang relaxed
+// (pose 'none'). Not in WEAPONS, so nobody switches to it or is handed it.
+export const UNARMED = {
+  id: 'none', name: 'nothing', type: 'melee', hand: 'R', mesh: null, pose: 'none',
+  swingTime: 1, hitAt: 1, reach: 0, arc: 0, damage: 0, stamina: 0, hint: '',
+};
+
 export const TYPES = { melee: Melee, single: SingleShot, rapid: RapidShot };
 
 export function controlFor(def) {

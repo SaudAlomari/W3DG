@@ -6,16 +6,17 @@
 // once they leave. NPCs collide with the scenery, the player and each other.
 //
 // Temperament (shown by a headband, so you can tell at a glance):
-//   weak       no band. Never fights. Hit, it staggers but doesn't even
-//              turn round; it just carries on with what it was doing.
+//   weak       no band, no weapon. Never fights. Hit, it staggers, then
+//              runs away from whoever hit it (FLEE_TIME, or until it's
+//              FLEE_SAFE metres off), then calms down and wanders again.
 //   defensive  gold band. Minds its own business until someone hits it,
 //              then turns on whoever did and fights until one of them is
 //              down (or they get far enough away).
 //   hostile    red band. Attacks the player on sight (close enough, roughly
 //              in front, nothing in the way), and anyone who hits it.
 //
-// Every NPC carries a weapon picked at random from WEAPONS (bare hands
-// included) and uses it with the same controller the player's weapon uses
+// Every other NPC carries a weapon picked at random from WEAPONS (bare
+// hands included) and uses it with the same controller the player's weapon uses
 // (weapons.js), by pressing its own virtual buttons (`primary`,
 // `secondary`). So an NPC swordsman chains swings and pays stamina for
 // them, an archer draws and looses, and a flame-gloved one double-taps and
@@ -38,7 +39,7 @@ import { Character } from './character.js';
 import { Mesh } from './mesh.js';
 import { Texture } from './texture.js';
 import { resolveCircle, isFree, isPathClear } from './collide.js';
-import { WEAPONS, controlFor } from './weapons.js';
+import { WEAPONS, UNARMED, controlFor } from './weapons.js';
 import { Stats } from './combat.js';
 import { Flames } from './flames.js';
 import { drawBowString } from './bow.js';
@@ -62,6 +63,9 @@ const POWER = 0.6;          // NPCs deal this share of a weapon's damage
 const CORPSE = 12;          // seconds a body lies there
 const SINK = 2.5;           // seconds to sink into the ground
 const RESPAWN = 20;         // seconds from death until a replacement appears
+const FLEE_TIME = 6;        // seconds a weak NPC runs from whoever hit it
+const FLEE_SAFE = 14;       // metres: far enough away to stop running
+const FLEE_SPEED = 4.4;
 
 export const TEMPERS = {
   weak: { health: 60, band: null, guard: 0 },
@@ -108,6 +112,7 @@ export class NPC {
   // `temper`: 'weak' | 'defensive' | 'hostile'. `weapon`: an entry of WEAPONS.
   constructor(look, x, z, heading = 0, scale = 1, temper = 'weak', weapon = randomWeapon()) {
     this.temper = temper;
+    if (temper === 'weak') weapon = UNARMED;
     this.character = new Character({ ...look, band: TEMPERS[temper].band }, scale);
     this.seed = look.seed;
     this.x = x;
@@ -143,6 +148,8 @@ export class NPC {
     this.blockAmt = 0;
     this.guardBroken = 0;
     this.foe = null;             // who we're fighting, or null when calm
+    this.threat = null;          // weak: who we're running from
+    this.fleeing = 0;            // seconds left to keep running
     this.lost = 0;               // seconds the foe has been out of sight
     this.ai = { cool: 1, hold: 0, guard: 0, judged: false, step: 'rest', detour: 0, side: 1, blocked: 0 };
     this.aimPitch = 0;
@@ -240,7 +247,21 @@ export class NPC {
     this.watching = !this.foe && player.alive && playerDist < (this.watching ? NOTICE + 0.8 : NOTICE);
 
     let desired = this.heading, speed = 0, turnRate = TURN_SPEED, running = false;
-    if (this.foe) {
+    // Running away (weak): straight away from the threat, sidestepping
+    // whatever gets in the way, until far enough or the scare wears off.
+    if (this.fleeing > 0 && this.threat) {
+      this.fleeing -= dt;
+      const d = Math.hypot(this.threat.x - this.x, this.threat.z - this.z);
+      if (d > FLEE_SAFE || !this.threat.alive) this.fleeing = 0;
+      if (this.fleeing <= 0) { this.threat = null; this.stop(1 + this.rand() * 2); }
+    }
+    if (this.threat) {
+      this.watching = false;
+      desired = Math.atan2(this.x - this.threat.x, this.z - this.threat.z);
+      speed = FLEE_SPEED * Math.max(0.3, Math.cos(wrap(desired - this.heading)));
+      running = true;
+      turnRate = FIGHT_TURN;
+    } else if (this.foe) {
       ({ desired, speed, running } = this.fight(dt, staticColliders));
       turnRate = FIGHT_TURN;
     } else if (this.watching) {
@@ -260,7 +281,7 @@ export class NPC {
         }
       }
     }
-    if (!this.foe && this.state === 'walk' && this.target) {
+    if (!this.foe && !this.threat && this.state === 'walk' && this.target) {
       const tx = this.target.x - this.x, tz = this.target.z - this.z;
       const dist = Math.hypot(tx, tz);
       desired = Math.atan2(tx, tz);
@@ -305,7 +326,7 @@ export class NPC {
     this.collider.z = this.z;
     const moved = Math.hypot(this.x - ox, this.z - oz);
     // Chasing but hardly moving: something's in the way, so sidestep.
-    if (this.foe && Math.abs(speed) > 1 && moved < Math.abs(speed) * dt * 0.3) {
+    if ((this.foe || this.threat) && Math.abs(speed) > 1 && moved < Math.abs(speed) * dt * 0.3) {
       this.ai.blocked += dt;
       if (this.ai.blocked > 0.35 && this.ai.detour <= 0) {
         this.ai.detour = 0.9;
@@ -426,12 +447,16 @@ export class NPC {
     this.flinch = Math.max(this.flinch, k);
     this.push = [hit.dx * 3.2 * k, hit.dz * 3.2 * k];
     if (!this.alive) return this.die();
-    // Weak: no reaction beyond the stagger. Others turn on whoever hit them.
-    if (this.temper !== 'weak' && hit.by && hit.by !== this) {
+    if (!hit.by || hit.by === this) return;
+    // Weak: run from whoever hit them. Others turn on them.
+    if (this.temper === 'weak') {
+      this.threat = hit.by;
+      this.fleeing = FLEE_TIME;
+      this.state = 'idle';
+      this.target = null;
+    } else {
       this.heading = Math.atan2(-hit.dx, -hit.dz);
       this.engage(hit.by);
-    } else if (this.state === 'walk') {
-      this.stuckTimer = 0;
     }
   }
 
@@ -467,7 +492,7 @@ export class NPC {
     this.x = x; this.z = z;
     this.collider.x = x; this.collider.z = z;
     this.heading = this.rand() * Math.PI * 2;
-    this.weapon = randomWeapon();
+    this.weapon = this.temper === 'weak' ? UNARMED : randomWeapon();
     this.reset();
   }
 
