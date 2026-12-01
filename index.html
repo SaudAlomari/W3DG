@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>W3DG</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #111;
+      color: #ccc;
+      font: 13px/1.4 monospace;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+    }
+    #screen {
+      /* Scale the 320x240 framebuffer up with chunky, unsmoothed pixels. */
+      width: min(96vw, calc((100vh - 60px) * 4 / 3));
+      aspect-ratio: 4 / 3;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      background: #000;
+    }
+    #hud { text-align: center; padding: 0 8px; }
+    #hud .on { color: #9f9; }
+    #hud .off { color: #f77; text-decoration: line-through; }
+    #hud .dim { color: #777; }
+  </style>
+</head>
+<body>
+  <canvas id="screen" width="320" height="240"></canvas>
+  <div id="hud"></div>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
