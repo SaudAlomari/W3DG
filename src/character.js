@@ -324,15 +324,25 @@ export class Character {
     this.scale = scale;
   }
 
-  // Put `mesh` in the right hand. The mesh is modelled with its handle at the
-  // origin and pointing up +Y (see sword.js); pose() aims it.
-  hold(mesh) {
-    const part = {
-      name: 'held', parent: this.joint.foreR, at: [0, -0.265 * this.scale, 0.01 * this.scale],
-      mesh, rot: [0, 0, 0], lift: 0, world: null,
-    };
-    this.parts.push(part);
-    this.joint.held = part;
+  // Put `mesh` in a hand ('R' or 'L'); calling it again swaps what's held.
+  // The mesh is modelled with its handle at the origin and pointing up +Y
+  // (see sword.js, bow.js); pose() aims it.
+  hold(mesh, hand = 'R') {
+    let part = this.joint.held;
+    if (!part) {
+      part = { name: 'held', rot: [0, 0, 0], lift: 0, world: null };
+      this.parts.push(part);
+      this.joint.held = part;
+    }
+    part.mesh = mesh;
+    part.hand = hand;
+    part.parent = this.joint['fore' + hand];
+    part.at = [0, -0.265 * this.scale, 0.01 * this.scale];
+  }
+
+  // Where the right hand grips, in world space, as of the last draw().
+  handR() {
+    return transformPoint(this.joint.foreR.world, [0, -0.265 * this.scale, 0.01 * this.scale]);
   }
 
   // Set joint angles for one frame.
@@ -344,7 +354,12 @@ export class Character {
   //   headYaw / headPitch  where the head is looking, relative to the body
   //   attack  0..1 progress through a sword swing, or < 0 for none
   //   flinch  0..1, recoiling from being hit
-  pose({ walk = 0, run = 0, phase = 0, time = 0, headYaw = 0, headPitch = 0, seed = 0, attack = -1, flinch = 0 }) {
+  //   weapon  'sword' (right hand) or 'bow' (left hand)
+  //   block   0..1, how far into the guard pose
+  //   aim     0..1, bow raised to aim; draw 0..1, string pulled back
+  //   aimPitch  radians the aim is above the horizon
+  pose({ walk = 0, run = 0, phase = 0, time = 0, headYaw = 0, headPitch = 0, seed = 0, attack = -1, flinch = 0,
+    weapon = 'sword', block = 0, aim = 0, draw = 0, aimPitch = 0 }) {
     const j = this.joint, idle = 1 - walk;
     const r = run * walk;
     const s = Math.sin(phase), c = Math.cos(phase);
@@ -382,13 +397,29 @@ export class Character {
     // Head: counter the torso twist so the gaze stays steady, then look.
     j.head.rot = [headPitch + 0.02 * breathe * idle - 0.04 * walk - 0.12 * r, headYaw - j.torso.rot[1] - j.hips.rot[1], 0];
 
-    // Holding something: the right arm comes up into a ready stance (only a
-    // little of the walk swing left), then the swing keyframes take over.
+    // Holding something: the arms come up into a stance for that weapon
+    // (only a little of the walk swing left), and attacks, aiming and the
+    // guard take over from there.
     if (j.held) {
-      const k = attack >= 0 ? swingPose(attack) : READY;
       const sw = 0.12 * s * walk;
+      let k;
+      if (weapon === 'bow') {
+        // Bow: hanging at the side -> raised and aimed (drawn back by
+        // `draw`) -> held up across the body as a guard.
+        k = mix(mix(BOW_IDLE, mix(BOW_AIM, BOW_DRAWN, draw), aim), BOW_GUARD, block);
+        // Both arms follow the aim up and down.
+        const p = aimPitch * aim * (1 - block);
+        k.armL[0] -= p; k.arm[0] -= p * 0.9;
+      } else {
+        k = attack >= 0 ? swingPose(attack) : mix(READY, GUARD, block);
+      }
       j.armR.rot = [k.arm[0] - sw + 0.02 * breathe * idle, k.arm[1], k.arm[2]];
       j.foreR.rot = [k.fore - 0.15 * r, 0, 0];
+      if (k.armL) {
+        const a = Math.max(aim, block);
+        j.armL.rot = j.armL.rot.map((v, n) => v * (1 - a) + k.armL[n]);
+        j.foreL.rot = [j.foreL.rot[0] * (1 - a) + k.foreL, 0, 0];
+      }
       j.held.rot = k.held.slice();
       j.torso.rot[1] += k.twist;
       j.torso.rot[0] += k.lean;
@@ -432,7 +463,8 @@ export class Character {
 // twists (+ = to the character's left) and leans. Times are 0..1 of the
 // whole swing: a quick wind-up, a fast cut, and a slower recovery.
 
-const READY = { arm: [-0.4, -0.04, -0.14], fore: -0.95, held: [2.2, 0, 0.35], twist: 0, lean: 0 };
+const READY = { arm: [-0.4, -0.04, -0.14], fore: -0.95, held: [2.2, 0, 0.35], twist: 0, lean: 0,
+  armL: [0, 0, 0], foreL: 0 };
 const SWING = [
   [0.0, READY],
   [0.3, { arm: [-2.45, -0.45, -0.3], fore: -0.95, held: [1.9, 0, 0.7], twist: -0.4, lean: -0.08 }],
@@ -441,7 +473,42 @@ const SWING = [
   [1.0, READY],
 ];
 
+// Guard: the blade held up and across in front of the face, edge out, tip
+// up to the left; the free hand comes up behind it.
+const GUARD = { arm: [-0.6, 0, 0.2], fore: -1.8, held: [-3.1, 0, -0.8], twist: 0.25, lean: -0.04,
+  armL: [-0.35, 0, 0.12], foreL: -0.9 };
+
+// Bow poses (left hand holds the bow, right hand works the string). The
+// torso turns side-on, left shoulder towards the target, like an archer.
+const BOW_IDLE = { arm: [0.02, 0, -0.1], fore: -0.3, held: [0.45, -0.5, -0.15], twist: 0, lean: 0,
+  armL: [0, 0.5, 0], foreL: -0.3 };
+const BOW_AIM = { arm: [-1.4, 1.15, 0], fore: -0.8, held: [2, -1.3, -1.35], twist: -0.55, lean: 0,
+  armL: [-1.7, 0.35, 0], foreL: 0 };
+const BOW_DRAWN = { arm: [-1, 1.2, 0], fore: -1.7, held: [2.05, -1.3, -1.35], twist: -0.65, lean: 0,
+  armL: [-1.7, 0.55, 0], foreL: 0 };
+// Bow guard: held crosswise in front of the chest, the right hand near it.
+const BOW_GUARD = { arm: [0, 0.3, -0.2], fore: -1.5, held: [1.85, -1.1, -2.3], twist: 0.1, lean: -0.04,
+  armL: [-0.8, -0.1, -0.4], foreL: -0.9 };
+
 const lerp = (a, b, t) => a + (b - a) * t;
+// Blend two poses (any mix of numbers and arrays of numbers).
+function mix(a, b, t) {
+  const out = {};
+  for (const key in a) {
+    const x = a[key], y = b[key] ?? x;
+    out[key] = Array.isArray(x) ? x.map((v, n) => lerp(v, y[n], t)) : lerp(x, y, t);
+  }
+  return out;
+}
+
+export function transformPoint(m, [x, y, z]) {
+  return [
+    m[0] * x + m[4] * y + m[8] * z + m[12],
+    m[1] * x + m[5] * y + m[9] * z + m[13],
+    m[2] * x + m[6] * y + m[10] * z + m[14],
+  ];
+}
+
 function swingPose(t) {
   let i = 0;
   while (i < SWING.length - 2 && t > SWING[i + 1][0]) i++;
