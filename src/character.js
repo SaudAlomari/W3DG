@@ -360,7 +360,8 @@ export class Character {
   //   headYaw / headPitch  where the head is looking, relative to the body
   //   attack  0..1 progress through a sword swing, or < 0 for none
   //   flinch  0..1, recoiling from being hit
-  //   weapon  which arm poses: 'sword', 'bow' (left hand) or 'glove'
+  //   weapon  which arm poses: 'sword', 'bow' (left hand), 'glove', 'fists',
+  //           or 'none' (empty hands, arms left to the walk and idle)
   //   block   0..1, how far into the guard pose
   //   aim     0..1, bow raised to aim; draw 0..1, string pulled back
   //   fire    0..1, the glove is breathing fire (adds a shudder)
@@ -409,7 +410,7 @@ export class Character {
     // Holding something: the arms come up into a stance for that weapon
     // (only a little of the walk swing left), and attacks, aiming and the
     // guard take over from there.
-    if (j.held) {
+    if (j.held && weapon !== 'none') {
       const sw = 0.12 * s * walk;
       let k;
       if (weapon === 'bow') {

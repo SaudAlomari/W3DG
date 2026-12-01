@@ -77,11 +77,11 @@ NPCs come in three kinds, told apart by their headband:
 
 | Kind | Band | Health | When hit | Attacks |
 |---|---|---|---|---|
-| Weak | none | 60 | Staggers, doesn't turn or fight | Never |
+| Weak | none | 60 | Staggers, then runs away from whoever hit it (6 s, or until 14 m off) | Never (carries no weapon) |
 | Defensive | gold | 100 | Turns on whoever hit it | Only after being hit |
 | Hostile | red | 100 | Turns on whoever hit it | The player on sight (12 m, roughly in front, not behind a wall) |
 
-Each NPC gets a random weapon (sword, bow, flame glove or bare hands) and
+Every defensive and hostile NPC gets a random weapon (sword, bow, flame glove or bare hands) and
 uses it like you do. Fighters sometimes block your swings, chase you
 (you can outrun them), and give up if you get 22 m away or stay out of
 sight for 8 s. Hits land on anyone, so an NPC's stray arrow or flame can
