@@ -230,3 +230,34 @@ export function ribbon(points, eye, halfWidth = 0.0025) {
   }
   return m;
 }
+
+// Draw the string of a bow held by `character` (and the arrow on it, if
+// `control.loaded`), turned to face `eye`. The string runs tip to nock to
+// tip: while aiming the nock is in the right hand, so the string follows it
+// back as the bow is drawn; otherwise it rests straight between the tips.
+// Returns the nock's world position (where an arrow is loosed from).
+export function drawBowString(renderer, character, control, eye) {
+  const bow = character.joint.held.world;
+  const top = transformPoint(bow, BOW_TIPS[0]), bottom = transformPoint(bow, BOW_TIPS[1]);
+  const rest = transformPoint(bow, [0, 0, BOW_TIPS[0][2]]);
+  const grip = transformPoint(bow, [0, 0.04, 0.01]);
+  let nock = rest;
+  if (control.loaded) {
+    const hand = character.handR();
+    const t = Math.min(1, control.aimAmt * 1.3);
+    nock = rest.map((v, i) => v + (hand[i] - v) * t);
+  }
+  renderer.drawMesh(ribbon([top, nock, bottom], eye), IDENTITY);
+  if (control.loaded) {
+    const dir = [grip[0] - nock[0], grip[1] - nock[1], grip[2] - nock[2]];
+    renderer.drawMesh(arrowMesh(), arrowMatrix(nock, dir));
+  }
+  return nock;
+}
+
+const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+const transformPoint = (m, [x, y, z]) => [
+  m[0] * x + m[4] * y + m[8] * z + m[12],
+  m[1] * x + m[5] * y + m[9] * z + m[13],
+  m[2] * x + m[6] * y + m[10] * z + m[14],
+];

@@ -24,11 +24,11 @@ Click the game screen to capture the mouse; press Esc to let it go.
 | W A S D        | Move and strafe                                    |
 | Mouse          | Look around                                        |
 | Arrow keys     | Fallback: up/down move, left/right turn            |
-| Shift          | Run                                                |
+| Shift          | Run (uses stamina)                                 |
 | V              | Cycle views: 1 first person, 2 shoulder (locked, turns with the mouse), 3 free third person |
 | Left click / F | Use the weapon; depends on its type (below). Aiming from view 3 moves the camera to the shoulder until you're done |
 | Right click    | Hold to block. While aiming or firing, cancels that instead |
-| Q / mouse wheel | Switch weapon: sword, bow, flame glove            |
+| Q / mouse wheel | Switch weapon: sword, bow, flame glove, bare hands |
 | 1              | Toggle vertex jitter (snap to whole pixels)        |
 | 2              | Toggle affine texture mapping (off = perspective-correct) |
 | 3              | Toggle distance fog                                |
@@ -41,12 +41,51 @@ Every weapon has a type, which decides how left click works:
 
 | Type        | Weapon      | Left click |
 |-------------|-------------|------------|
-| Melee       | Sword       | Click to swing; click late in a swing to chain the next |
+| Melee       | Sword, bare hands | Click to swing (or punch, alternating fists); click late in a swing to chain the next |
 | Single shot | Bow         | Hold to draw and aim, release to shoot one arrow |
 | Rapid shot  | Flame glove | Hold to aim. Releasing alone does not fire. Release and press again within 0.15 s to start breathing fire; it keeps going until you release or right click |
 
 Weapons are listed in `src/weapons.js`; a new weapon of an existing type is
 one more entry there.
+
+## Combat
+
+You and every NPC have health, stamina and mana (bars bottom left for you;
+a small bar over an NPC that's been hurt lately or is fighting).
+
+| | Damage | Cost |
+|---|---|---|
+| Sword | 25 per hit | 14 stamina per swing |
+| Bare hands | 9 per punch | 6 stamina per punch |
+| Bow | 12 (quick shot) to 45 (full draw) | free |
+| Flame glove | 11 every 0.35 s (about 31 a second) | 20 mana a second |
+
+NPCs deal 60% of these. Running costs 11 stamina a second. Stamina comes
+back at 24/s after 0.8 s, mana at 9/s after 1.2 s, health at 1.5/s after
+8 s without being hit. Run stamina or mana dry and that pool is locked
+(the bar blinks) until it refills to 25 / 20.
+
+Blocking (hold right click) stops blows from the front (within about 70
+degrees): 85% of a melee hit, all of an arrow, 60% of fire. Each point
+stopped costs 0.9 stamina; without enough, the guard breaks for 1.2 s.
+
+At 0 health you fall, YOU DIED shows, and you get up at the spawn point
+5 s later. NPCs fall and lie there, sink away after 12 s, and a replacement
+of the same kind (with a new random weapon) walks in 20 s after the death.
+
+NPCs come in three kinds, told apart by their headband:
+
+| Kind | Band | Health | When hit | Attacks |
+|---|---|---|---|---|
+| Weak | none | 60 | Staggers, doesn't turn or fight | Never |
+| Defensive | gold | 100 | Turns on whoever hit it | Only after being hit |
+| Hostile | red | 100 | Turns on whoever hit it | The player on sight (12 m, roughly in front, not behind a wall) |
+
+Each NPC gets a random weapon (sword, bow, flame glove or bare hands) and
+uses it like you do. Fighters sometimes block your swings, chase you
+(you can outrun them), and give up if you get 22 m away or stay out of
+sight for 8 s. Hits land on anyone, so an NPC's stray arrow or flame can
+start a fight between NPCs.
 
 ## Layout
 
@@ -63,8 +102,10 @@ one more entry there.
 - `src/arrows.js`: arrows in flight (gravity, hits) and arrows stuck in walls and people
 - `src/weapons.js`: the weapon list and the three weapon types (melee, single shot, rapid shot)
 - `src/glove.js`: the flame glove model and its texture
-- `src/flames.js`: the glove's fire (additive flame sprites, warm light, flinching whoever it touches; an optional bright line, unused for now)
+- `src/flames.js`: the glove's fire (additive flame sprites, warm light, burning whoever it touches; an optional bright line, unused for now)
+- `src/combat.js`: health, stamina and mana, blocking, and what a hit does
+- `src/hud.js`: bars, NPC health bars, the hurt flash and the death screen, drawn straight into the frame
 - `src/collide.js`: ground-plane collision shared by the player and NPCs
 - `src/character.js`: humanoid characters built from code (bone hierarchy, painted texture atlas, idle, walk and run animation)
-- `src/npc.js`: wandering NPCs that stop to watch you when you get close
+- `src/npc.js`: NPCs: wandering, watching you, their three temperaments, fighting with any weapon, dying and being replaced
 - `src/main.js`: game loop, HUD and effect toggles
