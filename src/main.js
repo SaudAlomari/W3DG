@@ -42,7 +42,7 @@ function updateHud(fps) {
   hud.innerHTML =
     Object.entries(toggles).map(([c, n]) => flag(c, n)).join(' ') +
     ` <span class="dim">[V] ${view.third ? 'third' : 'first'} person · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
-    `<br><span class="dim">WASD move · Shift run · mouse look (${look}) · arrows also work</span>`;
+    `<br><span class="dim">WASD move · Shift run · mouse look (${look}) · left click / F swing · arrows also work</span>`;
 }
 
 window.addEventListener('keydown', (e) => {
@@ -66,6 +66,14 @@ function frame(now) {
     playerCollider.z = player.z;
     const dynamic = [playerCollider, ...npcs.map((n) => n.collider)];
     for (const npc of npcs) npc.update(dt, scene.colliders, dynamic, player);
+    if (player.struck) {
+      // Anyone in a wedge in front of you, within sword reach, gets hit.
+      for (const npc of npcs) {
+        const dx = npc.x - player.x, dz = npc.z - player.z, d = Math.hypot(dx, dz);
+        const off = Math.atan2(Math.sin(Math.atan2(dx, dz) - player.heading), Math.cos(Math.atan2(dx, dz) - player.heading));
+        if (d < 1.9 && Math.abs(off) < 1.1) npc.hit(dx / d, dz / d);
+      }
+    }
   }
 
   const cam = view.update(paused ? 0 : dt, player, scene);
@@ -76,7 +84,7 @@ function frame(now) {
   for (const obj of scene.objects) renderer.drawMesh(obj, worldModel);
   const spin = multiply(rotationY(time * 0.9), rotationX(time * 0.6));
   for (const npc of npcs) npc.draw(renderer);
-  if (cam.showBody) player.draw(renderer);
+  player.draw(renderer, cam.firstPerson, cam.hideHead);
   renderer.drawMesh(scene.floater, multiply(translation(0, 1.9 + Math.sin(time * 1.5) * 0.12, 0), spin));
   renderer.present();
 

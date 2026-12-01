@@ -59,6 +59,8 @@ export class NPC {
     this.lastDist = 0;
     this.time = look.seed * 10;
     this.watching = false;
+    this.flinch = 0;             // 0..1, recoil from a sword hit
+    this.push = [0, 0];          // knockback velocity, metres per second
     this.rand = mulberry(look.seed * 7919);
   }
 
@@ -124,6 +126,14 @@ export class NPC {
 
     // Move and collide.
     const ox = this.x, oz = this.z;
+    if (this.flinch > 0) {
+      speed = 0;
+      this.x += this.push[0] * dt;
+      this.z += this.push[1] * dt;
+      this.push[0] = approach(this.push[0], 0, 7, dt);
+      this.push[1] = approach(this.push[1], 0, 7, dt);
+      this.flinch = Math.max(0, this.flinch - dt * 2.2);
+    }
     if (speed > 0) {
       this.x += Math.sin(this.heading) * speed * dt;
       this.z += Math.cos(this.heading) * speed * dt;
@@ -154,6 +164,15 @@ export class NPC {
     this.headPitch = approach(this.headPitch, lookPitch, 5, dt);
   }
 
+  // Struck by the player's sword, coming from direction (dx, dz) (unit
+  // vector from the player to us). Stagger back and turn to face them.
+  hit(dx, dz) {
+    this.flinch = 1;
+    this.push = [dx * 3.2, dz * 3.2];
+    this.heading = Math.atan2(-dx, -dz);
+    this.stop(1.2);
+  }
+
   stop(seconds) {
     this.state = 'idle';
     this.timer = seconds;
@@ -165,6 +184,7 @@ export class NPC {
     this.character.pose({
       walk: this.walk, phase: this.phase, time: this.time,
       headYaw: this.headYaw, headPitch: this.headPitch, seed: this.seed,
+      flinch: this.flinch,
     });
     this.character.draw(renderer, this.x, this.z, this.heading);
   }
