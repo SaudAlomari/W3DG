@@ -23,7 +23,7 @@ const approach = (v, target, rate, dt) => v + (target - v) * Math.min(1, rate * 
 
 // A dark disc under each character so they look planted on the ground.
 let shadowMesh = null;
-function blobShadow() {
+export function blobShadow() {
   if (shadowMesh) return shadowMesh;
   const tex = new Texture(8);
   for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) tex.set(x, y, 34, 38, 32);
@@ -170,7 +170,7 @@ export class NPC {
   }
 }
 
-function translationXZ(x, z) {
+export function translationXZ(x, z) {
   const m = new Float32Array(16);
   m[0] = m[5] = m[10] = m[15] = 1;
   m[12] = x; m[14] = z;

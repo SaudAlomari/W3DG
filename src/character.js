@@ -40,6 +40,8 @@ const R = {
   pelvisSide: [16, 40, 8, 8],
   thigh: [24, 40, 8, 16],
   shin: [32, 40, 8, 16],
+  pack: [48, 32, 16, 16],       // only painted for looks with a backpack
+  packSide: [48, 48, 8, 8],
 };
 const mirror = (r) => [...r, true];
 
@@ -136,6 +138,8 @@ export function characterTexture(look) {
     if (y === 23) c = cloth(trim, x, y, 1);
     if (y > 12 && y < 20 && (x === 4 || x === w - 5)) c = mul(c, 0.85); // folds
     if (y === 0 && !front) c = mul(c, 0.9);
+    // Backpack straps run over the shoulders and down the chest.
+    if (look.pack && front && y < 20 && (x === 3 || x === 12)) c = cloth(look.strap, x, y, 6);
     return c;
   };
   paint(R.torsoFront, torso(true));
@@ -175,6 +179,26 @@ export function characterTexture(look) {
     const c = cloth(shoes, x, y, 5);
     return y === 8 ? mul(c, 1.2) : c;
   });
+
+  if (look.pack) {
+    // Leather pack: a flap with a stitched edge and a brass clasp, the body
+    // below it, and a dark seam round the sides.
+    const leather = look.strap;
+    paint(R.pack, (x, y, w, h) => {
+      let c = cloth(leather, x, y, 7);
+      if (x === 0 || x === w - 1 || y === h - 1) c = mul(c, 0.7);
+      if (y <= 6) c = mul(c, 1.12);                        // flap catches the light
+      if (y === 7) c = mul(c, 0.6);                        // flap shadow
+      if (y === 6 && x >= 2 && x <= w - 3 && (x & 1)) c = mul(c, 0.8); // stitching
+      if (y >= 5 && y <= 8 && x >= 7 && x <= 8) c = [182, 152, 76];    // clasp
+      if (y === 12 && x >= 3 && x <= 12) c = mul(c, 0.82); // pocket seam
+      return c;
+    });
+    paint(R.packSide, (x, y, w) => {
+      const c = cloth(leather, x, y, 7);
+      return x === 0 || x === w - 1 ? mul(c, 0.75) : c;
+    });
+  }
 
   return tex;
 }
@@ -232,6 +256,11 @@ function bodyPlan(look) {
     { name: 'torso', parent: 'hips', at: [0, 0.04, 0], boxes: [
       [{ w: 0.3, d: 0.18, wt: 0.4, dt: 0.21, y0: 0, y1: 0.5 },
         { front: R.torsoFront, back: R.torsoBack, left: R.torsoSide, right: mirror(R.torsoSide), top: R.shirt, bottom: R.shirt }],
+      // Optional backpack strapped to the back.
+      ...(look.pack
+        ? [[{ w: 0.28, d: 0.13, wt: 0.25, dt: 0.11, y0: 0.1, y1: 0.45, z: -0.155 },
+          { front: R.packSide, back: R.pack, left: R.packSide, right: R.packSide, top: R.packSide, bottom: R.packSide }]]
+        : []),
     ] },
     { name: 'head', parent: 'torso', at: [0, 0.5, 0], boxes: [
       [{ w: 0.1, d: 0.1, y0: -0.01, y1: 0.06 }, sides(R.skin, R.skin, R.skin)],
@@ -299,39 +328,46 @@ export class Character {
   //   walk    0..1, how much of the walk cycle to blend in over the idle pose
   //   phase   walk-cycle phase in radians (one full stride every 2π)
   //   time    seconds, drives idle breathing and sway
+  //   run     0..1, how much the walk turns into a run (bigger swings,
+  //           bent elbows, more lean)
   //   headYaw / headPitch  where the head is looking, relative to the body
-  pose({ walk = 0, phase = 0, time = 0, headYaw = 0, headPitch = 0, seed = 0 }) {
+  pose({ walk = 0, run = 0, phase = 0, time = 0, headYaw = 0, headPitch = 0, seed = 0 }) {
     const j = this.joint, idle = 1 - walk;
+    const r = run * walk;
     const s = Math.sin(phase), c = Math.cos(phase);
     const breathe = Math.sin(time * 1.7 + seed);
     const sway = Math.sin(time * 0.6 + seed * 3);
 
     // Legs: thighs swing opposite each other; the swinging leg bends its knee
     // on the way forward. Negative X rotation swings a limb forward.
-    j.thighL.rot = [-0.5 * s * walk, 0, 0.015 * idle];
-    j.thighR.rot = [0.5 * s * walk, 0, -0.015 * idle];
-    j.shinL.rot = [(0.08 + 0.75 * Math.max(0, c)) * walk + 0.03 * idle, 0, 0];
-    j.shinR.rot = [(0.08 + 0.75 * Math.max(0, -c)) * walk + 0.03 * idle, 0, 0];
+    const legSwing = 0.5 + 0.25 * r, knee = 0.75 + 0.65 * r;
+    j.thighL.rot = [-legSwing * s * walk - 0.12 * r, 0, 0.015 * idle];
+    j.thighR.rot = [legSwing * s * walk - 0.12 * r, 0, -0.015 * idle];
+    j.shinL.rot = [(0.08 + knee * Math.max(0, c)) * walk + 0.15 * r + 0.03 * idle, 0, 0];
+    j.shinR.rot = [(0.08 + knee * Math.max(0, -c)) * walk + 0.15 * r + 0.03 * idle, 0, 0];
     // Feet stay roughly level: undo most of the thigh + knee angle.
     j.footL.rot = [-(j.thighL.rot[0] + j.shinL.rot[0]) * 0.6, 0, 0];
     j.footR.rot = [-(j.thighR.rot[0] + j.shinR.rot[0]) * 0.6, 0, 0];
 
     // Hips dip when the legs are spread and rise as they pass; they also roll
     // a little side to side. Idle: a slow weight shift.
-    j.hips.lift = (-0.065 * Math.abs(s) * walk - 0.01 * idle * (1 + sway * 0.5)) * this.scale;
+    // Running adds a little airborne bounce at mid-stride.
+    j.hips.lift = (-0.065 * Math.abs(s) * walk - 0.01 * idle * (1 + sway * 0.5)
+      - 0.04 * r + 0.035 * r * Math.abs(c)) * this.scale;
     j.hips.rot = [0, 0.1 * s * walk, 0.03 * c * walk + 0.02 * sway * idle];
 
     // Torso leans into the walk, counter-twists against the hips, breathes.
-    j.torso.rot = [0.06 * walk - 0.015 * breathe * idle, -0.16 * s * walk, -j.hips.rot[2] * 0.8];
+    j.torso.rot = [0.06 * walk + 0.16 * r - 0.015 * breathe * idle, -0.16 * s * walk, -j.hips.rot[2] * 0.8];
 
     // Arms swing opposite the legs with a soft elbow; idle they hang loose.
-    j.armL.rot = [0.45 * s * walk + 0.03 * breathe * idle, 0, 0.09 + 0.02 * breathe * idle];
-    j.armR.rot = [-0.45 * s * walk + 0.03 * breathe * idle, 0, -0.09 - 0.02 * breathe * idle];
-    j.foreL.rot = [-0.25 - 0.25 * walk * Math.max(0, s), 0, 0];
-    j.foreR.rot = [-0.25 - 0.25 * walk * Math.max(0, -s), 0, 0];
+    const armSwing = 0.45 + 0.35 * r;
+    j.armL.rot = [armSwing * s * walk + 0.03 * breathe * idle, 0, 0.09 + 0.02 * breathe * idle];
+    j.armR.rot = [-armSwing * s * walk + 0.03 * breathe * idle, 0, -0.09 - 0.02 * breathe * idle];
+    j.foreL.rot = [-0.25 - 0.25 * walk * Math.max(0, s) - 0.9 * r, 0, 0];
+    j.foreR.rot = [-0.25 - 0.25 * walk * Math.max(0, -s) - 0.9 * r, 0, 0];
 
     // Head: counter the torso twist so the gaze stays steady, then look.
-    j.head.rot = [headPitch + 0.02 * breathe * idle - 0.04 * walk, headYaw - j.torso.rot[1] - j.hips.rot[1], 0];
+    j.head.rot = [headPitch + 0.02 * breathe * idle - 0.04 * walk - 0.12 * r, headYaw - j.torso.rot[1] - j.hips.rot[1], 0];
   }
 
   // Draw at (x, z) on the ground, facing `heading` (0 = +Z).
@@ -363,3 +399,12 @@ export const LOOKS = [
     skin: [150, 102, 74], hair: [120, 118, 112], shirt: [70, 80, 112], trim: [120, 112, 96],
     pants: [60, 56, 52], shoes: [50, 38, 28], belt: [80, 56, 34] },
 ];
+
+// The player: a traveller in a deep teal tunic with mustard trim and a
+// leather backpack, so you can tell yourself apart from the locals at a
+// glance (and the pack gives a clear shape from behind in third person).
+export const PLAYER_LOOK = {
+  seed: 7, hairStyle: 'short', beard: false, eyes: [38, 60, 70], pack: true,
+  skin: [208, 164, 128], hair: [34, 28, 26], shirt: [42, 96, 104], trim: [204, 160, 62],
+  pants: [66, 60, 56], shoes: [48, 36, 28], belt: [56, 38, 26], strap: [118, 78, 46],
+};

@@ -31,8 +31,11 @@ export function buildScene() {
     objects.push(m.computeBounds());
     return m;
   };
-  const blockBox = (x0, z0, x1, z1) => colliders.push({ type: 'box', x0, z0, x1, z1 });
-  const blockCircle = (x, z, r) => colliders.push({ type: 'circle', x, z, r });
+  // `h` is how tall the thing is. Bodies ignore it (everything blocks
+  // walking), but the third-person camera can pass over low objects.
+  const ceilings = [];
+  const blockBox = (x0, z0, x1, z1, h = 99) => colliders.push({ type: 'box', x0, z0, x1, z1, h });
+  const blockCircle = (x, z, r, h = 99) => colliders.push({ type: 'circle', x, z, r, h });
 
   // --- Ground, in 6 m chunks so far-off pieces can be skipped -------------
   const HALF = 21, CHUNK = 6;
@@ -93,6 +96,8 @@ export function buildScene() {
     const ex0 = x0 - 0.4, ex1 = x1 + 0.4, ez0 = z0 - 0.5, ez1 = z1 + 0.5, eaveY = 2.45, ridgeY = 4.05, midZ = (z0 + z1) / 2;
     const front = [[ex0, eaveY, ez1], [ex1, eaveY, ez1], [ex1, ridgeY, midZ], [ex0, ridgeY, midZ]];
     const back = [[ex1, eaveY, ez0], [ex0, eaveY, ez0], [ex0, ridgeY, midZ], [ex1, ridgeY, midZ]];
+    // Keep the camera under the roof while you're inside.
+    ceilings.push({ x0: x0 + t, z0: z0 + t, x1: x1 - t, z1: z1 - t, y: eaveY });
     const nu = 7, nv = 4, ur = (ex1 - ex0) / 2, vr = 2;
     solid(tex.roof, (m) => {
       quadGrid(m, ...front, nu, nv, ur, vr);
@@ -124,17 +129,17 @@ export function buildScene() {
       cylinder(m, px, pz, 0.42, 0.3, top, { sides: 8, tile: 1, texScale: 1.5 });
       if (!broken) box(m, px - 0.6, top, pz - 0.6, px + 0.6, top + 0.3, pz + 0.6, { skip: [] }); // capital
     });
-    blockCircle(px, pz, 0.6);
+    blockCircle(px, pz, 0.6, top + 0.3);
     if (broken) {
       // The missing drum lies on the ground nearby.
       const rx = px + 1.4, rz = pz + 0.9;
       solid(tex.stone, (m) => box(m, rx - 0.4, 0, rz - 0.75, rx + 0.4, 0.7, rz + 0.75, { tile: 1 }));
-      blockBox(rx - 0.4, rz - 0.75, rx + 0.4, rz + 0.75);
+      blockBox(rx - 0.4, rz - 0.75, rx + 0.4, rz + 0.75, 0.7);
     }
   }
   // Pedestal in the middle; the floating cube from step 1 sits above it.
   solid(tex.stone, (m) => box(m, -0.7, 0, -0.7, 0.7, 0.9, 0.7, { tile: 1.4 }));
-  blockBox(-0.7, -0.7, 0.7, 0.7);
+  blockBox(-0.7, -0.7, 0.7, 0.7, 0.9);
 
   // --- Stone arch to walk under -------------------------------------------
   {
@@ -157,31 +162,32 @@ export function buildScene() {
       box(m, wx + 1.2, 0, wz - 0.1, wx + 1.4, 2.2, wz + 0.1, { tile: 1, texScale: 1 });
       box(m, wx - 1.5, 2.2, wz - 0.12, wx + 1.5, 2.4, wz + 0.12, { tile: 1, texScale: 1, skip: [] });
     });
-    blockCircle(wx, wz, 1.2);
-    blockBox(wx - 1.4, wz - 0.1, wx - 1.2, wz + 0.1);
-    blockBox(wx + 1.2, wz - 0.1, wx + 1.4, wz + 0.1);
+    blockCircle(wx, wz, 1.2, 0.9);
+    blockBox(wx - 1.4, wz - 0.1, wx - 1.2, wz + 0.1, 2.4);
+    blockBox(wx + 1.2, wz - 0.1, wx + 1.4, wz + 0.1, 2.4);
   }
 
   // --- Crates -------------------------------------------------------------
-  function crate(x, z, s, y = 0) {
+  // `h` overrides the collider height (for crates with another stacked on top).
+  function crate(x, z, s, y = 0, h = s) {
     solid(tex.crate, (m) => box(m, x, y, z, x + s, y + s, z + s, { tile: s, texScale: s, local: true }));
-    if (y === 0) blockBox(x, z, x + s, z + s);
+    if (y === 0) blockBox(x, z, x + s, z + s, h);
   }
-  crate(11.5, 7.5, 1.0);
-  crate(12.6, 7.7, 1.0);
+  crate(11.5, 7.5, 1.0, 0, 1.9);
+  crate(12.6, 7.7, 1.0, 0, 1.9);
   crate(11.9, 7.7, 0.9, 1.0);
   crate(10.4, 8.9, 0.7);
 
   // --- Broken low wall ----------------------------------------------------
   for (const [a, b, h] of [[4, 5.5, 1.4], [5.5, 7, 1.0], [7, 8, 0.6], [8.8, 10, 1.2]]) {
     solid(tex.stone, (m) => box(m, a, 0, 2.75, b, h, 3.25, { tile: 1 }));
-    blockBox(a, 2.75, b, 3.25);
+    blockBox(a, 2.75, b, 3.25, h);
   }
 
   // --- Standing stones in the far corners ---------------------------------
   for (const [x, z, h] of [[-16, -16, 2.6], [16.5, 15.5, 2.2], [15.5, -16, 1.8], [-16, 15, 2.0]]) {
     solid(tex.stone, (m) => box(m, x - 0.35, 0, z - 0.25, x + 0.35, h, z + 0.25, { tile: 1, texScale: 1.5 }));
-    blockBox(x - 0.35, z - 0.25, x + 0.35, z + 0.25);
+    blockBox(x - 0.35, z - 0.25, x + 0.35, z + 0.25, h);
   }
 
   // The floating cube (animated, drawn with its own model matrix).
@@ -190,6 +196,7 @@ export function buildScene() {
   return {
     objects,
     colliders,
+    ceilings,
     floater,
     spawn: { x: 0, z: 16, yaw: 0 },
   };

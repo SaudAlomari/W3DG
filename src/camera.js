@@ -1,0 +1,98 @@
+// View camera: first person, or an over-the-shoulder chase camera.
+//
+// In third person the camera sits behind the player and a little to the
+// right, looking the same way the mouse aims. A path is marched from the
+// player's head out to where the camera wants to be; if it hits a wall (or
+// the ground, or the hut's roof from inside) the camera is pulled in to just
+// before the hit, so it never ends up inside scenery. Pulling in is instant,
+// easing back out is gradual, so it doesn't pump in and out.
+//
+// Switching views slides the camera along that same ray rather than
+// cutting, so you see yourself step out of (or into) your own head.
+
+const BACK = 2.7;     // metres behind the head
+const SIDE = 0.55;    // metres to the right (over the right shoulder)
+const UP = 0.3;       // metres above the head
+const RADIUS = 0.15;  // how close the camera may get to a surface (just over the near plane)
+const STEP = 0.05;    // ray-march step, metres
+const MIN_BODY = 0.3;  // closer than this and the body is hidden (the camera would be inside the head)
+
+const approach = (v, target, rate, dt) => v + (target - v) * Math.min(1, rate * dt);
+const smooth = (t) => t * t * (3 - 2 * t);
+
+export class ViewCamera {
+  constructor() {
+    this.third = false;
+    this.blend = 0;     // 0 = first person, 1 = third person (animated)
+    this.reachSide = 1; // unobstructed fraction of the sideways leg (smoothed)
+    this.reach = 1;     // unobstructed fraction of the backward leg (smoothed)
+    this.distance = 0;  // current head-to-camera distance
+  }
+
+  toggle() {
+    this.third = !this.third;
+  }
+
+  // Returns { eye, forward, showBody }.
+  update(dt, player, scene) {
+    this.blend = approach(this.blend, this.third ? 1 : 0, 7, dt);
+    if (Math.abs(this.blend - (this.third ? 1 : 0)) < 0.002) this.blend = this.third ? 1 : 0;
+
+    const head = player.eye(this.blend);
+    const f = player.forward();
+    if (this.blend === 0) {
+      this.distance = 0;
+      return { eye: head, forward: f, showBody: false };
+    }
+
+    // Where the camera would like to be: first out to the side and up (over
+    // the shoulder), then straight back along the aim. Marching the two legs
+    // separately means that with your back to a wall the camera still sits
+    // beside your head instead of filling the screen with the back of it.
+    const sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
+    const side = [cy * SIDE, UP, -sy * SIDE];
+    const back = [-f[0] * BACK, -f[1] * BACK, -f[2] * BACK];
+
+    const k = smooth(this.blend);
+    const fs = march(head, side, head[1], scene);
+    this.reachSide = fs < this.reachSide ? fs : approach(this.reachSide, fs, 3, dt);
+    const shoulder = add(head, side, Math.min(k, this.reachSide));
+    const fb = march(shoulder, back, head[1], scene);
+    this.reach = fb < this.reach ? fb : approach(this.reach, fb, 3, dt);
+    const eye = add(shoulder, back, Math.min(k, this.reach));
+    this.distance = Math.hypot(eye[0] - head[0], eye[1] - head[1], eye[2] - head[2]);
+    return { eye, forward: f, showBody: this.distance > MIN_BODY };
+  }
+}
+
+const add = (p, d, t) => [p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t];
+
+// March from `from` along `dir`; returns the fraction of `dir` that is free.
+function march(from, dir, headY, scene) {
+  const n = Math.max(1, Math.ceil(Math.hypot(dir[0], dir[1], dir[2]) / STEP));
+  for (let i = 1; i <= n; i++) {
+    const p = add(from, dir, i / n);
+    if (blocked(p[0], p[1], p[2], headY, scene)) return Math.max(0, (i - 1) / n - 0.02);
+  }
+  return 1;
+}
+
+// Is a camera at (x, y, z) too close to anything? `fromY` is the head height
+// (used so a ceiling only counts when the player is under it).
+function blocked(x, y, z, fromY, scene) {
+  if (y < RADIUS + 0.05) return true; // ground
+  for (const c of scene.colliders) {
+    if (y - RADIUS > (c.h ?? Infinity)) continue; // passing over it
+    if (c.type === 'circle') {
+      const min = c.r + RADIUS;
+      if ((x - c.x) ** 2 + (z - c.z) ** 2 < min * min) return true;
+    } else {
+      const cx = Math.max(c.x0, Math.min(x, c.x1)), cz = Math.max(c.z0, Math.min(z, c.z1));
+      if ((x - cx) ** 2 + (z - cz) ** 2 < RADIUS * RADIUS) return true;
+    }
+  }
+  for (const c of scene.ceilings) {
+    if (fromY < c.y && y + RADIUS > c.y && x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1) return true;
+  }
+  return false;
+}
