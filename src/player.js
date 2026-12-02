@@ -10,6 +10,7 @@
 //                 on the weapon's type: see weapons.js.
 //   Right click   hold to block. While aiming (or firing), cancels that.
 //   Q / wheel     switch weapon (sword, bow, flame glove, bare hands)
+//   Gamepad       see gamepad.js (sticks, RT/LT for the mouse buttons)
 //
 // The player has health, stamina and mana (see combat.js). Getting hit
 // flashes the screen and staggers you; at 0 health you fall, and after
@@ -81,6 +82,8 @@ export class Player {
     this.headYaw = 0;
     this.view = 'first';    // set by main.js: 'first' | 'shoulder' | 'free'; changes how the body turns
     this.keys = new Set();
+    this.padMove = null;    // gamepad left stick, { fwd, side } (set by gamepad.js)
+    this.padRun = false;    // gamepad sprint (L3)
     this.lastWheel = 0;
     this.canvas = canvas;
 
@@ -240,7 +243,8 @@ export class Player {
       this.resolve(colliders);
     }
     const slowed = this.aiming ? this.control.speed : this.blocking ? BLOCK_SPEED : 1;
-    const running = (k.has('ShiftLeft') || k.has('ShiftRight')) && slowed === 1 && this.stats.can('stamina');
+    const pad = this.alive ? this.padMove : null;
+    const running = (k.has('ShiftLeft') || k.has('ShiftRight') || (pad && this.padRun)) && slowed === 1 && this.stats.can('stamina');
     if (k.has('ArrowLeft')) this.yaw += TURN * dt;
     if (k.has('ArrowRight')) this.yaw -= TURN * dt;
 
@@ -249,11 +253,14 @@ export class Player {
     if (k.has('KeyS') || k.has('ArrowDown')) fwd -= 1;
     if (k.has('KeyD')) side += 1;
     if (k.has('KeyA')) side -= 1;
+    // Gamepad stick, if the keys aren't moving you: analogue, so a half
+    // push walks at half speed.
+    if (!fwd && !side && pad) { fwd = pad.fwd; side = pad.side; }
 
     const moving = fwd !== 0 || side !== 0;
     if (moving) {
       const len = Math.hypot(fwd, side);
-      const speed = (running ? RUN : WALK) * slowed * dt / len;
+      const speed = (running ? RUN : WALK) * slowed * dt * Math.min(1, len) / len;
       const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
       // Forward is (-sin yaw, -cos yaw); right is (cos yaw, -sin yaw).
       const dx = (-sy * fwd + cy * side) * speed;
