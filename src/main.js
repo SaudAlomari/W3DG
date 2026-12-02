@@ -19,6 +19,11 @@ import { meleeStrike, arrowDamage } from './combat.js';
 import { WEAPONS } from './weapons.js';
 import { Hud } from './hud.js';
 import { Gamepad } from './gamepad.js';
+import { Menu } from './menu.js';
+import { Host, Guest } from './net.js';
+import { Puppet, playerPose, npcPose } from './puppet.js';
+import { Character, PLAYER_LOOK } from './character.js';
+import { storeSave } from './saves.js';
 import './fullscreen.js';
 
 const canvas = document.getElementById('screen');
@@ -56,9 +61,195 @@ const playerCollider = { type: 'circle', x: 0, z: 0, r: 0.35 };
 // (Letters are taken by WASD now.)
 const toggles = { Digit1: 'jitter', Digit2: 'affine', Digit3: 'fog', Digit4: 'dither' };
 const hudText = document.getElementById('hud');
-let paused = false;
+let paused = false;      // a menu is up (or a test froze the world)
+let testPause = false;
+
+// --- Title menu, saves and the pause menu (see menu.js, saves.js) ----------
+//
+// The page opens on the title menu over a slow fly-round of the courtyard.
+// Picking a character puts you where that save left off. In game, P (or
+// Start) brings up the pause menu, from where you can save or quit. The
+// game also saves by itself every AUTOSAVE seconds and when the tab is
+// hidden or closed.
+
+const AUTOSAVE = 20;
+let mode = 'title';      // 'title' | 'game'
+let current = null;      // the save being played
+let sinceSave = 0;       // seconds played since the last save
+
+// --- Playing together (see net.js, puppet.js) -------------------------------
+//
+// Hosting: your world runs here as usual; each guest who joins appears as
+// a puppet driven by the poses their browser sends, and ~15 times a second
+// everyone gets everyone else's pose plus the NPCs'.
+// Joined (a guest): you walk around in the host's world. The NPCs here
+// stand still and are puppets of the host's; nothing is saved to your
+// character while you're a guest (your own world stays where you left it).
+//
+// For now players see each other move, swing, aim and so on, but hits only
+// count in your own world: a guest can't hurt the host's NPCs (or anyone)
+// yet, and nobody can hurt a guest.
+
+const NET_RATE = 1 / 15;            // seconds between pose updates
+const GUEST_COLORS = [[96, 34, 30], [46, 70, 40], [80, 70, 30], [58, 44, 82], [90, 90, 96]];
+let host = null;                     // a Host, once you've invited someone
+let guest = null;                    // a Guest, while joining / joined
+let netTimer = 0;
+const others = new Map();           // id -> Puppet: the other players
+const npcPuppets = npcs.map((n) => new Puppet(n.character, n.seed));
+const otherColliders = () => [...others.values()].filter((p) => p.visible && !p.pose.fa).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.35 }));
+const isGuest = () => !!guest && guest.state === 'in';
+// The world keeps going behind the pause menu while others are playing in it.
+const online = () => isGuest() || (host?.players.length ?? 0) > 0;
+
+function otherPlayer(id, name) {
+  let p = others.get(id);
+  if (!p) {
+    const look = { ...PLAYER_LOOK, seed: 11 + id, tabard: GUEST_COLORS[id % GUEST_COLORS.length] };
+    others.set(id, p = new Puppet(new Character(look), look.seed, name));
+  }
+  return p;
+}
+
+function hostTick() {
+  for (const g of host.guests) if (g.state === 'in' && g.pose) otherPlayer(g.id, g.name).set(g.pose);
+  for (const id of others.keys()) if (!host.players.some((g) => g.id === id)) others.delete(id);
+  host.broadcast({ name: current?.name ?? 'HOST', pose: playerPose(player) }, npcs.map(npcPose));
+}
+
+function guestWorld(m) {
+  const seen = new Set();
+  for (const pl of m.players ?? []) { seen.add(pl.id); otherPlayer(pl.id, pl.name).set(pl.s); }
+  for (const id of others.keys()) if (!seen.has(id)) others.delete(id);
+  (m.npcs ?? []).forEach((pose, i) => npcPuppets[i]?.set(pose));
+}
+
+function freeze() {
+  player.primaryUp(true);
+  player.secondary = false;
+  player.keys.clear();
+  player.padMove = null;
+  player.frozen = true;
+}
+
+const menu = new Menu(canvas, {
+  play(save) {
+    current = save;
+    applySave(save);
+    mode = 'game';
+    menu.close();
+    player.frozen = false;
+    capture();
+  },
+  // Joining: the host's invite code was pasted. Resolves to the reply code.
+  join(save, code) {
+    guest?.leave();
+    guest = new Guest(save.name, {
+      welcome() {
+        current = null; // nothing is saved while you're a guest
+        player.respawn();
+        mode = 'game';
+        menu.close();
+        player.frozen = false;
+      },
+      end(why) {
+        freeze();
+        menu.notice(mode === 'game' ? 'DISCONNECTED' : "COULDN'T JOIN", why);
+      },
+      world: guestWorld,
+    });
+    return guest.answer(code);
+  },
+  cancelJoin() { guest?.leave(); guest = null; },
+  isGuest,
+  guests: () => host?.players ?? [],
+  makeInvite() {
+    host ??= new Host({
+      request(g) {
+        if (!menu.active) freeze();
+        menu.ask(g);
+      },
+      change() {},
+    });
+    return host.makeInvite();
+  },
+  takeReply: (code) => host.takeReply(code),
+  accept: (g) => host.accept(g),
+  decline: (g) => host.decline(g),
+  kick: (g) => host.kick(g),
+  resume() {
+    menu.close();
+    player.frozen = false;
+    capture();
+  },
+  saveGame,
+  leave() { guest?.leave(); location.reload(); },
+  toTitle() { guest?.leave(); location.reload(); },
+  quit() {
+    saveGame();
+    host?.closeAll();
+    // Back to a fresh world on the title menu.
+    location.reload();
+  },
+});
+window.addEventListener('pagehide', () => { host?.closeAll(); guest?.leave(); });
+player.frozen = true;
+menu.open('characters');
+
+// Grab the mouse for looking (only works straight after a click or key).
+function capture() {
+  try { canvas.requestPointerLock?.()?.catch?.(() => {}); } catch { /* fine */ }
+}
+
+function openPause() {
+  if (mode !== 'game' || menu.active) return;
+  freeze();
+  menu.open('pause');
+}
+
+// Put the player where `save` left off (or at the spawn point, fresh).
+function applySave(save) {
+  player.respawn();
+  const st = save.state;
+  if (!st) return;
+  player.x = st.x; player.z = st.z;
+  player.yaw = st.yaw; player.pitch = st.pitch ?? 0;
+  player.heading = player.yaw + Math.PI;
+  for (const k of ['health', 'stamina', 'mana']) if (st[k] > 0) player.stats[k] = Math.min(player.stats.max[k], st[k]);
+  const w = WEAPONS.find((d) => d.id === st.weapon);
+  if (w) player.equip(w);
+  while (VIEWS.includes(st.view) && view.mode !== st.view) view.cycle();
+  player.view = view.mode;
+}
+
+// The player's state for the save. Dead: you'd get up at the spawn point,
+// fresh, so that's what's saved.
+function snapshot() {
+  const p = player, s = p.stats, dead = !p.alive;
+  return {
+    x: dead ? p.spawn.x : p.x, z: dead ? p.spawn.z : p.z,
+    yaw: dead ? p.spawn.yaw : p.yaw, pitch: dead ? 0 : p.pitch,
+    view: view.mode, weapon: p.weapon.id,
+    health: dead ? s.max.health : s.health, stamina: dead ? s.max.stamina : s.stamina, mana: dead ? s.max.mana : s.mana,
+  };
+}
+
+function saveGame() {
+  if (mode !== 'game' || !current) return false;
+  current.state = snapshot();
+  current.playTime = (current.playTime ?? 0) + sinceSave;
+  sinceSave = 0;
+  return storeSave(current);
+}
+
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveGame(); });
+window.addEventListener('pagehide', saveGame);
 
 function updateHud(fps) {
+  if (mode === 'title') {
+    hudText.innerHTML = '<span class="dim">mouse, keyboard or gamepad · saves stay in this browser</span>';
+    return;
+  }
   const s = renderer.settings;
   const flag = (code, name) => `<span class="${s[name] ? 'on' : 'off'}">[${code.slice(-1)}] ${name}</span>`;
   const look = player.locked ? 'Esc frees mouse' : 'click to look';
@@ -75,15 +266,15 @@ function updateHud(fps) {
 
 window.addEventListener('keydown', (e) => {
   if (toggles[e.code]) renderer.settings[toggles[e.code]] = !renderer.settings[toggles[e.code]];
-  else if (e.code === 'KeyP') paused = !paused;
-  else if (e.code === 'KeyV' && !e.repeat) cycleView();
+  else if (e.code === 'KeyP' && !e.repeat) { if (menu.page === 'pause') menu.hooks.resume(); else openPause(); }
+  else if (e.code === 'KeyV' && !e.repeat && !menu.active) cycleView();
 });
 
 function cycleView() {
   view.cycle();
   player.view = view.mode;
 }
-const padActions = { view: cycleView, pause: () => { paused = !paused; } };
+const padActions = { view: cycleView, pause: openPause };
 
 // Loose an arrow from `from` so it comes down on `target`: aimed straight
 // at it with a little loft added so gravity brings it down right there.
@@ -102,7 +293,7 @@ function loose(shooter, power, from, target, f) {
 // The player's arrow flies towards whatever is under the middle of the
 // screen (so the reticle is honest at any range).
 function playerLoose(power, eye, f) {
-  const dist = rayDistance(eye, f, scene, npcs, view.distance + 0.3);
+  const dist = rayDistance(eye, f, scene, isGuest() ? [] : npcs, view.distance + 0.3);
   loose(player, power, player.nock ?? player.eye(), [eye[0] + f[0] * dist, eye[1] + f[1] * dist, eye[2] + f[2] * dist], f);
 }
 
@@ -121,12 +312,12 @@ function npcLoose(npc, power) {
 // camera: the thing under the reticle, or that far along the aim.
 function aimPoint(eye, f, reach) {
   const start = view.distance + 0.3;
-  const dist = rayDistance(eye, f, scene, npcs, start, start + reach);
+  const dist = rayDistance(eye, f, scene, isGuest() ? [] : npcs, start, start + reach);
   return [eye[0] + f[0] * dist, eye[1] + f[1] * dist, eye[2] + f[2] * dist];
 }
 
 // Breathe fire this frame: from the glove towards what the reticle is over.
-function breathe(dt, eye, f) {
+function breathe(dt, eye, f, targets) {
   const w = player.weapon;
   const from = player.muzzle ?? player.eye();
   const target = aimPoint(eye, f, w.range);
@@ -135,7 +326,7 @@ function breathe(dt, eye, f) {
   d = [d[0] / len, d[1] / len, d[2] / len];
   // Something right in your face: just go straight along the aim.
   if (len < 0.5 || d[0] * f[0] + d[1] * f[1] + d[2] * f[2] < 0.3) d = f;
-  player.flames.fire(from, d, w.range, dt, scene, bodies, player, w.damage * player.power);
+  player.flames.fire(from, d, w.range, dt, scene, targets, player, w.damage * player.power);
 }
 
 // An NPC breathes fire at its foe.
@@ -169,19 +360,35 @@ let time = 0, last = performance.now(), frames = 0, fpsTimer = 0, fps = 0;
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  gamepad.update(dt, player, padActions, paused);
+  menu.update(dt);
+  paused = menu.active || testPause;
+  // The menu reads the pad itself while it's up.
+  if (!menu.active) gamepad.update(dt, player, padActions, paused);
+  else player.padMove = null;
+  if (mode === 'title') { titleFrame(dt); return; }
+  // With others in the world it doesn't stop for a menu (you just stand).
+  paused = testPause || (menu.active && !online());
+  const asGuest = isGuest();
+  // A guest's hits land on nothing for now (see above).
+  const targets = asGuest ? [player] : bodies;
   if (!paused) {
+    sinceSave += dt;
+    if (sinceSave >= AUTOSAVE && player.alive) saveGame();
     time += dt;
-    player.update(dt, scene.colliders.concat(npcs.map((n) => n.collider)));
+    for (const p of others.values()) p.update(dt);
+    if (asGuest) for (const p of npcPuppets) p.update(dt);
+    const otherCol = otherColliders();
+    const npcCol = asGuest ? npcPuppets.filter((p) => p.visible && !p.pose.dead).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.3 })) : npcs.map((n) => n.collider);
+    player.update(dt, scene.colliders.concat(npcCol, otherCol));
     playerCollider.x = player.x;
     playerCollider.z = player.z;
     playerCollider.r = player.alive ? 0.35 : 0;
-    const dynamic = [playerCollider, ...npcs.map((n) => n.collider)];
-    for (const npc of npcs) npc.update(dt, scene.colliders, dynamic, player);
+    const dynamic = [playerCollider, ...npcs.map((n) => n.collider), ...otherCol];
+    if (!asGuest) for (const npc of npcs) npc.update(dt, scene.colliders, dynamic, player);
     // Swings that connect this frame (anyone in a wedge in front, in reach).
-    for (const b of bodies) if (b.alive && b.control.struck) meleeStrike(b, bodies);
+    for (const b of targets) if (b.alive && b.control.struck) meleeStrike(b, targets);
     // NPC arrows and fire.
-    for (const npc of npcs) {
+    if (!asGuest) for (const npc of npcs) {
       const c = npc.control;
       if (c.shot && npc.alive && npc.aimTarget) npcLoose(npc, c.shot.power);
       c.shot = null;
@@ -191,8 +398,15 @@ function frame(now) {
       npc.flames.update(dt, scene, bodies, firing);
     }
     for (const npc of npcs) if (npc.vanished) { arrows.drop(npc.character); npc.vanished = false; }
-    arrows.update(dt, scene, bodies);
+    arrows.update(dt, scene, targets);
     hud.update(dt, player);
+  }
+  // Send poses (also while paused, so others see you standing there).
+  netTimer += dt;
+  if (netTimer >= NET_RATE) {
+    netTimer = 0;
+    if (host) hostTick();
+    if (asGuest) guest.sendPose(playerPose(player));
   }
 
   // Aiming the bow from the free view borrows the shoulder view.
@@ -205,8 +419,8 @@ function frame(now) {
   control.shot = null;
   // Fire only once the arm is up, so it doesn't come out of a lowered hand.
   const firing = !paused && control.firing && control.aimAmt > 0.6;
-  if (firing) breathe(dt, eye, f);
-  if (!paused) player.flames.update(dt, scene, bodies, firing);
+  if (firing) breathe(dt, eye, f, targets);
+  if (!paused) player.flames.update(dt, scene, targets, firing);
   renderer.lights.length = 0;
   player.flames.lights(renderer.lights);
   for (const npc of npcs) npc.flames?.lights(renderer.lights);
@@ -216,17 +430,24 @@ function frame(now) {
   renderer.clear();
   for (const obj of scene.objects) renderer.drawMesh(obj, worldModel);
   const spin = multiply(rotationY(time * 0.9), rotationX(time * 0.6));
-  for (const npc of npcs) npc.draw(renderer, eye);
+  if (asGuest) for (const p of npcPuppets) p.draw(renderer, eye);
+  else for (const npc of npcs) npc.draw(renderer, eye);
+  for (const p of others.values()) p.draw(renderer, eye);
   player.draw(renderer, cam.firstPerson, cam.hideHead, eye);
   arrows.draw(renderer);
   renderer.drawMesh(scene.floater, multiply(translation(0, 1.9 + Math.sin(time * 1.5) * 0.12, 0), spin));
   // Fire last: it's added on top of everything else.
   for (const npc of npcs) npc.flames?.draw(renderer);
   player.flames.draw(renderer);
-  hud.draw(renderer, player, npcs);
-  if (control.reticle && player.alive) reticle(control.reticle);
-  renderer.present();
+  for (const p of others.values()) p.label(renderer);
+  if (!menu.active) hud.draw(renderer, player, asGuest ? [] : npcs);
+  if (control.reticle && player.alive && !paused) reticle(control.reticle);
+  menu.draw(renderer);
+  finish(dt);
+}
 
+function finish(dt) {
+  renderer.present();
   frames++;
   fpsTimer += dt;
   if (fpsTimer >= 0.5) { fps = Math.round(frames / fpsTimer); frames = 0; fpsTimer = 0; }
@@ -234,7 +455,24 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
+// Behind the title menu: the camera drifts slowly round the courtyard. The
+// world stands still (nobody walks, nobody fights) until you pick someone.
+function titleFrame(dt) {
+  time += dt;
+  const a = time * 0.06 + 0.6, r = 9.5;
+  const eye = [Math.sin(a) * r, 3.4, Math.cos(a) * r];
+  renderer.lights.length = 0;
+  renderer.setCamera(lookAt(eye, [0, 1.3, 0]), projFor(FOV));
+  renderer.clear();
+  for (const obj of scene.objects) renderer.drawMesh(obj, worldModel);
+  for (const npc of npcs) npc.draw(renderer, eye);
+  const spin = multiply(rotationY(time * 0.9), rotationX(time * 0.6));
+  renderer.drawMesh(scene.floater, multiply(translation(0, 1.9 + Math.sin(time * 1.5) * 0.12, 0), spin));
+  menu.draw(renderer);
+  finish(dt);
+}
+
 requestAnimationFrame(frame);
 
 // Small hook for automated checks: lets a test place the camera directly.
-window.__w3dg = { player, renderer, scene, npcs, view, arrows, hud, WEAPONS, setPaused: (p) => { paused = p; } };
+window.__w3dg = { player, renderer, scene, npcs, view, arrows, hud, WEAPONS, menu, others, setPaused: (p) => { testPause = p; } };
