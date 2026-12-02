@@ -35,6 +35,28 @@ Click the game screen to capture the mouse; press Esc to let it go.
 | 4              | Toggle ordered dither + 15-bit colour              |
 | P              | Pause                                              |
 
+The **Full screen** button under the game fills the screen with it, kept at
+4:3 with black bars. Esc or the ✕ in the corner leaves. On iPhone, where
+browsers can't truly go full screen, it fills the browser window instead
+(turn the phone sideways; adding the page to the home screen hides Safari's
+bars too).
+
+### Gamepad
+
+Any standard pad (Xbox, PlayStation, ...). Press a button once after the
+page opens so the browser shows the pad to the game.
+
+| Pad              | Action                                         |
+|------------------|------------------------------------------------|
+| Left stick       | Move (analogue: a half push walks slowly)      |
+| L3 (click left stick) | Run, until you let go of the stick        |
+| Right stick      | Look                                           |
+| R3 (click right stick) | Cycle views (same as V)                  |
+| RT               | Same as left click (hold, release and double-press all work the same) |
+| LT               | Same as right click (block / cancel)           |
+| D-pad left/right | Previous / next weapon                         |
+| Start            | Pause                                          |
+
 ## Weapons
 
 Every weapon has a type, which decides how left click works:

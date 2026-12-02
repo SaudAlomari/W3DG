@@ -18,6 +18,8 @@ import { Arrows, rayDistance, GRAVITY } from './arrows.js';
 import { meleeStrike, arrowDamage } from './combat.js';
 import { WEAPONS } from './weapons.js';
 import { Hud } from './hud.js';
+import { Gamepad } from './gamepad.js';
+import './fullscreen.js';
 
 const canvas = document.getElementById('screen');
 const renderer = new Renderer(canvas);
@@ -33,6 +35,7 @@ const worldModel = identity();
 const view = new ViewCamera();
 const arrows = new Arrows();
 const hud = new Hud();
+const gamepad = new Gamepad();
 
 // The cast: two of each temperament (see npc.js), each with a random weapon.
 // A weak one and a defensive one wait near the spawn point so you meet them
@@ -65,6 +68,7 @@ function updateHud(fps) {
   hudText.innerHTML =
     Object.entries(toggles).map(([c, n]) => flag(c, n)).join(' ') +
     ` <span class="dim">[V] view ${VIEWS.indexOf(view.mode) + 1}: ${VIEW_NAMES[view.mode]} · [Q] ${player.weapon.name} · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
+    (gamepad.connected ? `<br><span class="dim">pad: L-stick move (L3 run) · R-stick look · RT ${player.weapon.type === 'melee' ? 'attack' : 'aim / fire'} · LT block · D-pad ◄► weapon · R3 view · Start pause</span>` : '') +
     `<br><span class="dim">WASD move · Shift run · mouse look (${look}) · ${player.weapon.hint} · Q / wheel switch weapon</span>` +
     `<br><span class="dim">${pools} · headbands: none = weak, <span style="color:#d6ac2c">gold</span> = defensive, <span style="color:#d0281c">red</span> = hostile${fighting ? ` · <span style="color:#f77">${fighting} after you</span>` : ''}</span>`;
 }
@@ -72,11 +76,14 @@ function updateHud(fps) {
 window.addEventListener('keydown', (e) => {
   if (toggles[e.code]) renderer.settings[toggles[e.code]] = !renderer.settings[toggles[e.code]];
   else if (e.code === 'KeyP') paused = !paused;
-  else if (e.code === 'KeyV' && !e.repeat) {
-    view.cycle();
-    player.view = view.mode;
-  }
+  else if (e.code === 'KeyV' && !e.repeat) cycleView();
 });
+
+function cycleView() {
+  view.cycle();
+  player.view = view.mode;
+}
+const padActions = { view: cycleView, pause: () => { paused = !paused; } };
 
 // Loose an arrow from `from` so it comes down on `target`: aimed straight
 // at it with a little loft added so gravity brings it down right there.
@@ -162,6 +169,7 @@ let time = 0, last = performance.now(), frames = 0, fpsTimer = 0, fps = 0;
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
+  gamepad.update(dt, player, padActions, paused);
   if (!paused) {
     time += dt;
     player.update(dt, scene.colliders.concat(npcs.map((n) => n.collider)));

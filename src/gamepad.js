@@ -1,0 +1,130 @@
+// Gamepad input (the browser's Gamepad API, "standard" button layout, so an
+// Xbox or PlayStation pad, or most others, works the same way).
+//
+//   Left stick      move (how far you push it is how fast you go)
+//   L3 (click it)   run, until the stick is let go (or click again to walk)
+//   Right stick     look / turn the camera
+//   R3 (click it)   cycle views (same as V)
+//   RT              left mouse: use the weapon. Hold, release, double-press
+//                   all work exactly like the mouse button (see weapons.js)
+//   LT              right mouse: block, or cancel an aim
+//   D-pad left/right  switch weapon (previous / next)
+//   Start           pause
+//
+// Browsers only reveal a pad after a button on it is pressed while the
+// page is open, so press any button first.
+//
+// The pad is polled once a frame from main.js. Buttons turn into the same
+// press/release calls the mouse makes on the player, only on the frame they
+// change, so the weapon controllers can't tell which device you used.
+
+// Standard-mapping button indices.
+const LT = 6, RT = 7, START = 9, L3 = 10, R3 = 11, LEFT = 14, RIGHT = 15;
+
+const DEAD = 0.18;       // stick dead zone (pads rest a little off centre)
+const LOOK_YAW = 3.2;    // radians per second at full right-stick tilt
+const LOOK_PITCH = 2.2;
+const MAX_PITCH = 1.45;  // same as the mouse limit in player.js
+// Analogue triggers count as pressed above PRESS and released below LET_GO,
+// so a trigger resting near the line doesn't flicker on and off.
+const PRESS = 0.5, LET_GO = 0.3;
+
+// Dead zone on the stick as a whole (not per axis, which makes diagonals
+// sticky), with the rest rescaled so movement still starts from zero.
+function stick(x, y) {
+  const m = Math.hypot(x, y);
+  if (m < DEAD) return [0, 0, 0];
+  const k = Math.min(1, (m - DEAD) / (1 - DEAD));
+  return [x / m * k, y / m * k, k];
+}
+
+export class Gamepad {
+  constructor() {
+    this.held = new Set();  // buttons held last frame
+    this.connected = false; // a pad has been seen
+    this.name = '';
+    this.sprint = false;    // L3 toggled run on
+  }
+
+  // The first standard pad plugged in (or any pad, failing that).
+  pad() {
+    const pads = navigator.getGamepads?.() ?? [];
+    let any = null;
+    for (const p of pads) {
+      if (!p || !p.connected) continue;
+      if (p.mapping === 'standard') return p;
+      any ??= p;
+    }
+    return any;
+  }
+
+  // Read the pad and drive the player. `on` has callbacks for things that
+  // belong to main.js: on.view() cycles the camera, on.pause() toggles pause.
+  update(dt, player, on, paused) {
+    const p = this.pad();
+    this.connected = !!p;
+    if (!p) {
+      this.release(player);
+      return;
+    }
+    this.name = p.id;
+    const now = new Set();
+    p.buttons.forEach((b, i) => {
+      // Triggers use the analogue value with hysteresis; others are plain.
+      const v = typeof b === 'object' ? b.value : b;
+      const down = (i === LT || i === RT)
+        ? v > (this.held.has(i) ? LET_GO : PRESS)
+        : (typeof b === 'object' ? b.pressed : v > 0.5);
+      if (down) now.add(i);
+    });
+    const prev = this.held;
+    const pressed = (i) => now.has(i) && !prev.has(i);
+    const released = (i) => !now.has(i) && prev.has(i);
+
+    if (pressed(START)) on.pause();
+    if (paused) {
+      // Only Start counts while paused; other buttons are looked at again
+      // on resume, so a trigger let go during the pause still lets go.
+      if (now.has(START)) this.held.add(START); else this.held.delete(START);
+      player.padMove = null;
+      return;
+    }
+    this.held = now;
+
+    // Triggers: exactly the mouse buttons.
+    if (pressed(RT)) player.primaryDown();
+    if (released(RT)) player.primaryUp();
+    if (pressed(LT)) player.secondaryDown();
+    if (released(LT)) player.secondary = false;
+    if (pressed(LEFT)) player.switchWeapon(-1);
+    if (pressed(RIGHT)) player.switchWeapon(1);
+    if (pressed(R3)) on.view();
+
+    // Left stick: move. Up on the stick is negative y.
+    const [mx, my, m] = stick(p.axes[0] ?? 0, p.axes[1] ?? 0);
+    if (pressed(L3)) this.sprint = !this.sprint;
+    if (m === 0) this.sprint = false;
+    player.padMove = m ? { fwd: -my, side: mx } : null;
+    player.padRun = this.sprint;
+
+    // Right stick: look. lx/ly are already scaled by the tilt l, so
+    // multiplying by l again gives a squared curve: fine aim near the
+    // centre, full speed at the edge.
+    const [lx, ly, l] = stick(p.axes[2] ?? 0, p.axes[3] ?? 0);
+    if (l && player.alive) {
+      player.yaw -= lx * l * LOOK_YAW * dt;
+      player.pitch -= ly * l * LOOK_PITCH * dt;
+      player.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, player.pitch));
+    }
+  }
+
+  // The pad went away: let go of anything it was holding.
+  release(player) {
+    if (this.held.has(RT)) player.primaryUp(true);
+    if (this.held.has(LT)) player.secondary = false;
+    this.held.clear();
+    this.sprint = false;
+    player.padMove = null;
+    player.padRun = false;
+  }
+}
