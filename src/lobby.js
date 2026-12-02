@@ -20,8 +20,8 @@
 // (cd server && npx wrangler dev). For several tabs in one browser add
 // ?pid=someone so they get different player ids.
 
-// Where the lobby server lives (filled in once it's deployed).
-export const LOBBY_URL = '';
+// Where the lobby server lives (deployed from server/ to Cloudflare).
+export const LOBBY_URL = 'wss://w3dg-lobby.corapeca.workers.dev';
 
 const ID_KEY = 'w3dg.playerId';
 const LETTERS = 'bcdfghjklmnprstvwxyz', VOWELS = 'aeiou';
