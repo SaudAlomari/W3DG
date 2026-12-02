@@ -11,6 +11,7 @@
 //   Right click   hold to block. While aiming (or firing), cancels that.
 //   Q / wheel     switch weapon (sword, bow, flame glove, bare hands)
 //   Gamepad       see gamepad.js (sticks, RT/LT for the mouse buttons)
+//   Touch         see touch.js (on-screen stick and buttons, phones/tablets)
 //
 // The player has health, stamina and mana (see combat.js). Getting hit
 // flashes the screen and staggers you; at 0 health you fall, and after
@@ -86,6 +87,9 @@ export class Player {
     this.keys = new Set();
     this.padMove = null;    // gamepad left stick, { fwd, side } (set by gamepad.js)
     this.padRun = false;    // gamepad sprint (L3)
+    this.touchMove = null;  // on-screen stick, { fwd, side } (set by touch.js)
+    this.touchRun = false;  // on-screen RUN button
+    this.tapWindow = null;  // rapid fire re-press window override (touch is slower than a mouse)
     this.lastWheel = 0;
     this.canvas = canvas;
     this.frozen = false;    // a menu is showing: no mouse capture, no weapon keys
@@ -257,8 +261,9 @@ export class Player {
       this.resolve(colliders);
     }
     const slowed = this.aiming ? this.control.speed : this.blocking ? BLOCK_SPEED : 1;
-    const pad = this.alive ? this.padMove : null;
-    const running = (k.has('ShiftLeft') || k.has('ShiftRight') || (pad && this.padRun)) && slowed === 1 && this.stats.can('stamina');
+    const pad = this.alive ? this.padMove ?? this.touchMove : null;
+    const padRun = this.padMove ? this.padRun : this.touchRun;
+    const running = (k.has('ShiftLeft') || k.has('ShiftRight') || (pad && padRun)) && slowed === 1 && this.stats.can('stamina');
     if (k.has('ArrowLeft')) this.yaw += TURN * dt;
     if (k.has('ArrowRight')) this.yaw -= TURN * dt;
 
@@ -267,7 +272,7 @@ export class Player {
     if (k.has('KeyS') || k.has('ArrowDown')) fwd -= 1;
     if (k.has('KeyD')) side += 1;
     if (k.has('KeyA')) side -= 1;
-    // Gamepad stick, if the keys aren't moving you: analogue, so a half
+    // Gamepad (or on-screen) stick, if the keys aren't moving you: analogue, so a half
     // push walks at half speed.
     if (!fwd && !side && pad) { fwd = pad.fwd; side = pad.side; }
 
