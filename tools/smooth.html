@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>W3DG smooth characters</title>
+<style>
+  body { margin: 0; background: #0d0e10; color: #d8d4c8; font: 15px/1.35 monospace; }
+  #sheet { padding: 18px; }
+  h1 { font-size: 20px; margin: 0 0 4px; color: #f0e2b0; } p { margin: 0 0 12px; color: #a8a498; }
+  .row { display: flex; gap: 12px; margin-bottom: 10px; }
+  canvas { width: 640px; height: 480px; image-rendering: pixelated; display: block; background: #000; }
+  .cap { color: #c8c0a8; font-size: 14px; margin-top: 4px; }
+</style>
+</head>
+<body>
+<div id="sheet">
+  <h1>Gothic night streets: blocky vs smooth</h1>
+  <p>Same engine, same 320×240 PS1 look. Left: the boxes from before. Middle: rounded, many-sided limbs with flat shading. Right: the same with smooth (Gouraud) shading, like the PS1 did it.</p>
+  <div id="rows"></div>
+  <p id="perf"></p>
+</div>
+<script type="module">
+  import { lineup, closeup, timing } from './smooth.js';
+  const rows = document.getElementById('rows');
+  const modes = [['block', 'A. Blocky (before)'], ['smooth-flat', 'B. Rounded, flat shaded'], ['smooth', 'C. Rounded + smooth shading']];
+  const mk = (row, cap, fn) => { const w = document.createElement('div'); const c = document.createElement('canvas'); c.width = 320; c.height = 240; w.append(c); const r = fn(c); w.insertAdjacentHTML('beforeend', `<div class="cap">${cap}${r ? ` · ${r.reduce((a, b) => a + b)} triangles for all three` : ''}</div>`); row.append(w); };
+  for (const shot of ['line', 'hunter', 'ghoul']) {
+    const row = document.createElement('div'); row.className = 'row'; rows.append(row);
+    for (const [m, name] of modes) mk(row, shot === 'line' ? name : '', (c) => (shot === 'line' ? lineup(c, m) : (closeup(c, m, shot), null)));
+  }
+  const t = timing(document.createElement('canvas'));
+  window.perf = t;
+  document.getElementById('perf').textContent = `Draw time per character (this machine): blocky ${t.block.toFixed(2)} ms · rounded ${t['smooth-flat'].toFixed(2)} ms · rounded + smooth shading ${t.smooth.toFixed(2)} ms.`;
+  window.done = true;
+</script>
+</body>
+</html>

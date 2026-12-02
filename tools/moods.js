@@ -537,3 +537,4 @@ export function faceShot(canvas, mood) {
   put(r, cr, 0, cz, 0.2, {}, mood.float || 0);
   r.present();
 }
+export { street, ghoul, PEOPLE, rig, painter, box, sides, mul, mixc, grey, person, put, setup, proj, IDENT };
