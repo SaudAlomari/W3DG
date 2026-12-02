@@ -48,9 +48,12 @@ function forget() {
 }
 
 // Each returns null when it worked, or an error line for the menu.
+// register returns { pending: true } when the account now waits for an
+// admin to approve it (every account but the very first).
 export async function register(email, username, password) {
   const r = await call('/auth/register', { body: { email, username, password } });
   if (r.error) return r.error;
+  if (r.pending) return { pending: true };
   keep(r);
   return null;
 }
@@ -85,3 +88,11 @@ export async function resume() {
   account.role = r.role ?? 'player';
   return 'ok';
 }
+
+// --- Admin (the server checks the caller is an admin) ------------------------
+
+// status: 'pending' or 'registered'. Returns { users } or { error }.
+export const adminUsers = (status) => call(`/admin/users?status=${status}`, { token: account.token });
+
+// action: approve, reject, freeze, unfreeze, delete. Returns {...} or { error }.
+export const adminAction = (action, username) => call(`/admin/${action}`, { body: { username }, token: account.token });

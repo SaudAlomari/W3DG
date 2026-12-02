@@ -7,11 +7,25 @@
 //   GET  /auth/me        Authorization: Bearer <token>   -> { username, email }
 //   POST /auth/logout    Authorization: Bearer <token>   -> { ok: true }
 //
+// New accounts start pending: register answers { pending: true } and they
+// can't log in until an admin approves them. Admin only (checked here, on
+// the server; anyone else gets 403):
+//   GET  /admin/users?status=pending|registered  -> { users: [{ username, email, role, status, created }] }
+//   POST /admin/approve  { username }   pending -> active
+//   POST /admin/reject   { username }   deletes a pending signup
+//   POST /admin/freeze   { username }   active -> frozen (can't log in; logged out now)
+//   POST /admin/unfreeze { username }   frozen -> active
+//   POST /admin/delete   { username }   deletes the account
+// Admins can't do any of these to an admin (themselves included).
+//
 // What's stored (one small JSON object per key):
-//   users/<username>     { username, email, role, salt, hash, iterations, created, fails, lockedUntil }
+//   users/<username>     { username, email, role, status, gen, salt, hash, iterations, created, fails, lockedUntil }
 //   meta/first-admin     { username }   (set once: see ensureFirstAdmin)
 //   emails/<email>       { username }   (so an email can only be used once)
-//   sessions/<sha256>    { username, expires }
+//   sessions/<sha256>    { username, gen, expires }
+// status is 'pending', 'active' or 'frozen' (accounts from before there
+// was a status count as active). gen goes up when an account is frozen,
+// which ends all its sessions.
 //
 // Passwords are never stored: only a PBKDF2-SHA256 hash with a random
 // 16-byte salt per account. Session tokens are 32 random bytes; only their
@@ -76,11 +90,13 @@ const putJSON = (bucket, key, value, onlyIfNew = false) =>
 
 async function newSession(bucket, user) {
   const token = hex(crypto.getRandomValues(new Uint8Array(32)));
-  await putJSON(bucket, `sessions/${await sha256(token)}`, { username: user.username, expires: Date.now() + SESSION_DAYS * 864e5 });
+  await putJSON(bucket, `sessions/${await sha256(token)}`, { username: user.username, gen: user.gen ?? 0, expires: Date.now() + SESSION_DAYS * 864e5 });
   return { token, ...publicUser(user) };
 }
 
+const statusOf = (user) => user.status ?? 'active';
 const publicUser = (user) => ({ username: user.username, email: user.email, role: user.role ?? 'player' });
+const adminView = (user) => ({ ...publicUser(user), status: statusOf(user), created: user.created });
 
 // Once only: the earliest-registered account becomes admin. A marker key
 // records that it's been done, so it never happens again (even if that
@@ -101,6 +117,7 @@ async function ensureFirstAdmin(bucket) {
   if (!first) return; // nobody yet: the first to register will be it
   if (!await putJSON(bucket, 'meta/first-admin', { username: first.username, at: Date.now() }, true)) { adminChecked = true; return; }
   first.role = 'admin';
+  first.status = 'active';
   await putJSON(bucket, `users/${first.username}`, first);
   adminChecked = true;
 }
@@ -113,7 +130,8 @@ async function sessionUser(bucket, request) {
   if (!s) return null;
   if (s.expires < Date.now()) { await bucket.delete(key); return null; }
   const user = await getJSON(bucket, `users/${s.username}`);
-  return user ? { user, key } : null;
+  if (!user || statusOf(user) !== 'active' || (s.gen ?? 0) !== (user.gen ?? 0)) { await bucket.delete(key); return null; }
+  return { user, key };
 }
 
 async function register(bucket, body) {
@@ -130,14 +148,16 @@ async function register(bucket, body) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const user = {
     username, email, salt: hex(salt), hash: hex(await hashPassword(password, salt)),
-    role: 'player', iterations: ITERATIONS, created: Date.now(), fails: 0, lockedUntil: 0,
+    role: 'player', status: 'pending', gen: 0, iterations: ITERATIONS, created: Date.now(), fails: 0, lockedUntil: 0,
   };
   if (!await putJSON(bucket, `users/${username}`, user, true)) {
     await bucket.delete(`emails/${email}`);
     return [409, { error: 'THAT USERNAME IS TAKEN' }];
   }
-  await ensureFirstAdmin(bucket);
-  return [200, await newSession(bucket, await getJSON(bucket, `users/${username}`) ?? user)];
+  await ensureFirstAdmin(bucket); // the very first account: admin, and active
+  const now = await getJSON(bucket, `users/${username}`) ?? user;
+  if (statusOf(now) !== 'active') return [200, { pending: true, username }];
+  return [200, await newSession(bucket, now)];
 }
 
 async function login(bucket, body) {
@@ -162,18 +182,93 @@ async function login(bucket, body) {
     return wrong;
   }
   if (user.fails) { user.fails = 0; await putJSON(bucket, `users/${username}`, user); }
+  if (statusOf(user) === 'pending') return [403, { error: 'WAITING FOR AN ADMIN TO APPROVE YOUR ACCOUNT' }];
+  if (statusOf(user) === 'frozen') return [403, { error: 'THIS ACCOUNT IS FROZEN' }];
   return [200, await newSession(bucket, user)];
 }
 
-// Handles /auth/* requests; returns null for anything else.
+async function listUsers(bucket) {
+  const users = [];
+  let cursor;
+  do {
+    const page = await bucket.list({ prefix: 'users/', cursor });
+    const got = await Promise.all(page.objects.map((o) => getJSON(bucket, o.key)));
+    for (const u of got) if (u) users.push(u);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor && users.length < 5000);
+  return users;
+}
+
+async function admin(bucket, request, pathname) {
+  const s = await sessionUser(bucket, request);
+  if (!s) return [401, { error: 'PLEASE LOG IN AGAIN' }];
+  if (s.user.role !== 'admin') return [403, { error: 'ADMINS ONLY' }];
+  const action = pathname.slice('/admin/'.length);
+
+  if (action === 'users' && request.method === 'GET') {
+    const want = new URL(request.url).searchParams.get('status');
+    let users = await listUsers(bucket);
+    if (want === 'pending') users = users.filter((u) => statusOf(u) === 'pending');
+    else if (want === 'registered') users = users.filter((u) => statusOf(u) !== 'pending');
+    users.sort((a, b) => (want === 'pending' ? a.created - b.created : a.username.localeCompare(b.username)));
+    return [200, { users: users.map(adminView) }];
+  }
+  if (request.method !== 'POST') return [405, { error: 'NOT ALLOWED' }];
+  const raw = await request.text();
+  if (raw.length > MAX_BODY) return [413, { error: 'TOO LONG' }];
+  let body;
+  try { body = JSON.parse(raw); } catch { return [400, { error: 'BAD REQUEST' }]; }
+  const username = String(body?.username ?? '').toLowerCase();
+  if (!USERNAME.test(username)) return [400, { error: 'BAD USERNAME' }];
+  const key = `users/${username}`;
+  const user = await getJSON(bucket, key);
+  if (!user) return [404, { error: 'NO SUCH USER' }];
+  if (user.username === s.user.username) return [403, { error: "YOU CAN'T DO THAT TO YOURSELF" }];
+  if (user.role === 'admin') return [403, { error: "YOU CAN'T DO THAT TO AN ADMIN" }];
+  const st = statusOf(user);
+  const save = async () => { await putJSON(bucket, key, user); return [200, { user: adminView(user) }]; };
+  const remove = async () => {
+    await bucket.delete(key);
+    const e = await getJSON(bucket, `emails/${user.email}`);
+    if (e?.username === user.username) await bucket.delete(`emails/${user.email}`);
+    return [200, { deleted: user.username }];
+  };
+  switch (action) {
+    case 'approve':
+      if (st !== 'pending') return [409, { error: 'NOT WAITING FOR APPROVAL' }];
+      user.status = 'active';
+      return save();
+    case 'reject':
+      if (st !== 'pending') return [409, { error: 'NOT WAITING FOR APPROVAL' }];
+      return remove();
+    case 'freeze':
+      if (st !== 'active') return [409, { error: 'ONLY ACTIVE ACCOUNTS CAN BE FROZEN' }];
+      user.status = 'frozen';
+      user.gen = (user.gen ?? 0) + 1; // ends every session it has
+      return save();
+    case 'unfreeze':
+      if (st !== 'frozen') return [409, { error: 'NOT FROZEN' }];
+      user.status = 'active';
+      return save();
+    case 'delete':
+      return remove();
+  }
+  return [404, { error: 'NOT FOUND' }];
+}
+
+// Handles /auth/* and /admin/* requests; returns null for anything else.
 export async function handleAuth(request, env) {
   const { pathname } = new URL(request.url);
-  if (!pathname.startsWith('/auth/')) return null;
+  if (!pathname.startsWith('/auth/') && !pathname.startsWith('/admin/')) return null;
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(request) });
   const bucket = env.ACCOUNTS;
   if (!bucket) return reply(request, 503, { error: 'ACCOUNTS ARE NOT SET UP ON THE SERVER' });
   try {
     await ensureFirstAdmin(bucket);
+    if (pathname.startsWith('/admin/')) {
+      const [status, out] = await admin(bucket, request, pathname);
+      return reply(request, status, out);
+    }
     if (pathname === '/auth/me' && request.method === 'GET') {
       const s = await sessionUser(bucket, request);
       return s ? reply(request, 200, publicUser(s.user)) : reply(request, 401, { error: 'PLEASE LOG IN AGAIN' });
