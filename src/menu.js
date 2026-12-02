@@ -15,23 +15,25 @@
 //                (the gamepad's way in; the keyboard types straight into the
 //                focused box, and tapping a box on a phone brings up its
 //                own keyboard)
-//   characters   page 1: your saved characters, and NEW CHARACTER
-//   name         typing a new character's name
+//   worlds       your worlds (the ones you own and the ones you're
+//                invited into) and ADD WORLD (2 of your own at most)
+//   wname        typing a new world's name
+//   name         typing your character's name (for the world picked)
 //   look         what the new character looks like (skin, hair, beard...),
 //                beside a preview of them standing in the courtyard
-//   character    page 2: PLAY / CONTINUE, JOIN OTHER GAME, DELETE
-//   join         page 3: invites for this character, and public games
-//   waiting      joining: asked, waiting for the host / connecting
-//   delete       "are you sure?"
-//   pause        in game: RESUME, MULTIPLAYER, SETTINGS, SAVE GAME, QUIT TO TITLE
-//                (joined to someone else's game: RESUME, SETTINGS, LEAVE GAME)
+//   world        one world: its name and id, PLAY, INVITE USER, MEMBERS,
+//                DELETE WORLD (owner) / JOIN WORLD, LEAVE WORLD (others)
+//   winvite      typing the username to invite
+//   members      who's in the world (the owner can remove them)
+//   mremove      "remove them?"
+//   wdelete      "delete the world?" / "leave the world?"
+//   waiting      going into a world: finding whoever runs it, connecting
+//   pause        in game: RESUME, INVITE USER (owner), PLAYERS, SETTINGS,
+//                SAVE GAME, QUIT TO WORLDS
 //   settings     show touch controls, where the right-hand touch buttons sit
 //                (see settings.js; the touch controls show behind it while
 //                it's open, so you can see the change)
-//   multi        hosting: GO PUBLIC, INVITE A CHARACTER, PLAYERS
-//   invite       hosting: type "playerid/character" to invite
-//   request      hosting: "SOMEONE WANTS TO JOIN" - ACCEPT / DECLINE
-//   players      hosting: who's in your game, with KICK
+//   players      who else is in the world right now, and who's running it
 //   notice       a message and OK (kicked, declined, connection lost)
 //
 // Works the same with the mouse (point and click, or tap on a phone), the
@@ -40,11 +42,11 @@
 // by letter from the on-screen grid.
 
 import { text, textWidth, rgb, hasGlyph } from './font.js';
-import { parseInvite } from './net.js';
 import { OPTIONS, defaultAppearance, randomAppearance, optionName } from './appearance.js';
 import { settings, set as setSetting, DEFAULTS, MARGIN_MAX, MARGIN_STEP } from './settings.js';
 import * as auth from './account.js';
-import { listSaves, createSave, deleteSave, MAX_SAVES, NAME_MAX, ago, playTimeText } from './saves.js';
+import * as worlds from './worlds.js';
+import { MAX_OWNED, NAME_MAX, WORLD_NAME_MAX, ago, playTimeText } from './worlds.js';
 
 const W = 320, H = 240;
 
@@ -63,8 +65,10 @@ const C = {
 };
 
 // The on-screen letter grid for typing (rows of keys).
-const GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', "456789-'/"];
-const INVITE_MAX = 22;
+const GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', "456789-'"];
+// Usernames (for INVITE USER).
+const USER_GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', '456789-_'];
+const INVITE_MAX = 16;
 // The login / register page's grid: the characters an email needs too.
 const AUTH_GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', '456789@._-'];
 
@@ -86,14 +90,16 @@ const PAD = { A: 0, B: 1, X: 2, START: 9, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 
 const REPEAT_DELAY = 0.38, REPEAT_RATE = 0.11;
 
 export class Menu {
-  // hooks: play(save), join(save, code) -> message or null,
-  // resume(), saveGame() -> bool, quit()
+  // hooks: play(world, char), cancelJoin(), resume(), saveGame() -> Promise<bool>,
+  // quit(), toTitle(), world(), hostName(), players(), isGuest(), touchShown()
   constructor(canvas, hooks) {
     this.canvas = canvas;
     this.hooks = hooks;
     this.active = false;
     this.page = null;      // name of the page showing
-    this.save = null;      // the character picked on page 1
+    this.worldList = null; // the worlds page's list (null: loading)
+    this.world = null;     // the world picked (a summary from the list)
+    this.wd = null;        // its details (null: loading)
     this.focus = 0;        // index into items
     this.items = [];
     this.field = '';       // text being typed (name / code pages)
@@ -103,7 +109,6 @@ export class Menu {
     this.padHeld = new Set();
     this.repeat = { dir: null, t: 0 };
 
-    this.asks = [];        // hosting: join requests waiting for an answer
     this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '' };
     this.caps = false;     // the grid types capitals into a password
     this.busy = false;     // waiting for the server
@@ -144,7 +149,9 @@ export class Menu {
     this.active = true;
     if (page !== this.page) this.note = '';
     this.page = page;
-    if ((page === 'name' || page === 'invite') && !keepField) this.field = '';
+    if (['name', 'wname', 'winvite'].includes(page) && !keepField) this.field = '';
+    if (page === 'worlds') this.loadWorlds();
+    if (page === 'world' && !keepField) this.loadWorld();
     this.build();
     if (!keepFocus) this.focus = this.items.findIndex((it) => !it.disabled);
     if (document.pointerLockElement) document.exitPointerLock();
@@ -158,12 +165,12 @@ export class Menu {
 
   // --- Accounts --------------------------------------------------------------
 
-  // On start: straight to the characters if this browser is still logged
+  // On start: straight to the worlds if this browser is still logged
   // in, else the login page.
   async start() {
     this.open('checking');
     const r = await auth.resume();
-    if (r === 'ok') this.open('characters');
+    if (r === 'ok') this.open('worlds');
     else if (r === 'none') this.open('login');
     else { this.open('offline'); this.say(r); }
   }
@@ -202,8 +209,92 @@ export class Menu {
     }
     if (err) return this.say(err);
     this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '' };
-    this.open('characters');
+    this.open('worlds');
     this.say(`WELCOME, ${auth.account.username}`);
+  }
+
+  // --- Worlds ----------------------------------------------------------------
+
+  async loadWorlds() {
+    this.worldList = null;
+    const r = await worlds.listWorlds();
+    if (this.page !== 'worlds') return;
+    if (r.error) { this.worldList = []; this.say(r.error); if (r.status === 401) this.open('login'); return; }
+    this.worldList = r.worlds;
+  }
+
+  get ownedCount() { return (this.worldList ?? []).filter((w) => w.role === 'owner').length; }
+
+  async loadWorld() {
+    this.wd = null;
+    const id = this.world.id;
+    const r = await worlds.getWorld(id);
+    if (this.world?.id !== id) return;
+    if (r.error) { this.open('worlds'); this.say(r.error); return; }
+    this.wd = r.world;
+  }
+
+  // A server call from a button: one at a time, with a line while it runs.
+  async busyCall(msg, fn) {
+    if (this.busy) return null;
+    this.busy = true;
+    this.say(msg);
+    try { return await fn(); } finally { this.busy = false; }
+  }
+
+  async addWorld(name) {
+    const r = await this.busyCall('MAKING YOUR WORLD...', () => worlds.createWorld(name));
+    if (!r) return;
+    if (r.error) return this.say(r.error);
+    // Straight on to making your character for it.
+    this.world = r.world;
+    this.wd = null;
+    this.field = '';
+    this.open('name');
+    this.say(`${r.world.name} IS MADE - NOW YOUR CHARACTER`);
+  }
+
+  // The look is picked: make the character (in plain peasant clothes), in
+  // the world. Your own new world: on to its page. Someone else's: in you go.
+  async create() {
+    const world = this.world;
+    const r = await this.busyCall('MAKING YOUR CHARACTER...', () => worlds.createCharacter(world.id, this.newName, { ...this.look }));
+    if (!r) return;
+    if (r.error) return this.say(r.error);
+    this.look = null;
+    this.newName = '';
+    if (world.role === 'owner') { this.open('world'); this.say(`${r.char.name} IS READY`); return; }
+    world.role = 'member';
+    this.hooks.play(world, r.char);
+  }
+
+  async sendInvite(name) {
+    const r = await this.busyCall('INVITING...', () => worlds.invite(this.world.id, name));
+    if (!r) return;
+    if (r.error) return this.say(r.error);
+    this.field = '';
+    this.say(`${r.invited} IS INVITED TO ${this.world.name}`);
+  }
+
+  async removeMember() {
+    const u = this.member;
+    const r = await this.busyCall('...', () => worlds.removeMember(this.world.id, u));
+    if (!r) return;
+    if (r.error) return this.say(r.error);
+    this.open('members');
+    this.loadWorld();
+    this.say(`${u} IS OUT OF ${this.world.name}`);
+  }
+
+  // Owner: delete the world. Anyone else: leave it (or turn the invite down).
+  async dropWorld() {
+    const w = this.world, owner = w.role === 'owner';
+    const r = await this.busyCall('...', () => (owner ? worlds.deleteWorld(w.id) : worlds.leaveWorld(w.id)));
+    if (!r) return;
+    if (r.error) return this.say(r.error);
+    this.world = null;
+    this.open('worlds');
+    this.say(owner ? `${w.name} WAS DELETED` : `YOU LEFT ${w.name}`);
   }
 
   // --- Admin: users ---------------------------------------------------------
@@ -397,63 +488,71 @@ export class Menu {
           .forEach(([label, act], i) => items.push({ label, key2: i, x: x0 + i * (bw + gap), y, w: bw, h: 13, act }));
         break;
       }
-      case 'characters': {
-        const saves = listSaves();
-        list(saves.map((s) => ({
-          label: s.name, detail: s.state ? ago(s.played) : 'NEW',
-          act: () => { this.save = s; this.open('character'); },
-        })), 62, 220, 12, 2);
-        const full = saves.length >= MAX_SAVES;
-        const y = 62 + saves.length * 14 + (saves.length ? 6 : 0);
-        list([{ label: '+ NEW CHARACTER', disabled: full, act: () => this.open('name') }], y, 220, 13);
+      case 'worlds': {
+        const all = this.worldList ?? [];
+        list(all.map((w) => ({
+          label: w.name,
+          detail: w.role === 'invited' ? `INVITED BY ${w.by}` : `${w.role === 'owner' ? 'YOURS' : w.owner}${w.char ? ` - ${w.char.name}` : ''}`,
+          act: () => { this.world = w; this.open('world'); },
+        })), 62, 240, 12, 2);
+        const full = this.ownedCount >= MAX_OWNED;
+        const y = 62 + all.length * 14 + (all.length ? 6 : 0);
+        list([{ label: '+ ADD WORLD', disabled: full || !this.worldList, act: () => this.open('wname') }], y, 240, 13);
         // A row of two under it: ADMIN CONTROLS (admins) and LOG OUT.
         const admin = auth.account.role === 'admin';
-        if (admin) items.push({ x: 50, y: y + 16, w: 107, h: 13, label: 'ADMIN CONTROLS', act: () => this.open('admin') });
-        items.push({ x: admin ? 163 : 50, y: y + 16, w: admin ? 107 : 220, h: 13, label: 'LOG OUT', act: () => this.logout() });
-        if (full) this.note = `${MAX_SAVES} CHARACTERS MAX: DELETE ONE TO MAKE ROOM`;
+        if (admin) items.push({ x: 40, y: y + 16, w: 117, h: 13, label: 'ADMIN CONTROLS', act: () => this.open('admin') });
+        items.push({ x: admin ? 163 : 40, y: y + 16, w: admin ? 117 : 240, h: 13, label: 'LOG OUT', act: () => this.logout() });
+        if (full && !this.note) this.note = `YOU OWN ${MAX_OWNED} WORLDS: THE MOST YOU CAN MAKE`;
         break;
       }
-      case 'character': {
-        const s = this.save;
-        list([
-          { label: s.state ? 'CONTINUE' : 'PLAY', act: () => this.hooks.play(s) },
-          { label: this.invitesFor(s) ? `JOIN OTHER GAME (${this.invitesFor(s)} INVITE${this.invitesFor(s) > 1 ? 'S' : ''})` : 'JOIN OTHER GAME', act: () => this.open('join') },
-          { label: 'DELETE CHARACTER', act: () => this.open('delete') },
-          { label: 'BACK', act: () => this.back() },
-        ], 104);
+      case 'world': {
+        const w = this.world, d = this.wd, busy = this.busy;
+        if (!d) { list([{ label: 'BACK', act: () => this.back() }], 150); break; }
+        const owner = w.role === 'owner', acts = [];
+        if (d.me) acts.push({ label: d.me.state ? 'CONTINUE' : 'PLAY', act: () => this.hooks.play(w, d.me) });
+        else acts.push({ label: owner ? 'MAKE YOUR CHARACTER' : 'JOIN WORLD', act: () => this.open('name') });
+        if (owner) {
+          acts.push({ label: 'INVITE USER', act: () => this.open('winvite') });
+          acts.push({ label: `MEMBERS (${d.members.length - 1})`, disabled: d.members.length < 2, act: () => this.open('members') });
+          acts.push({ label: 'DELETE WORLD', disabled: busy, act: () => this.open('wdelete') });
+        } else {
+          acts.push({ label: w.role === 'invited' ? 'TURN DOWN THE INVITE' : 'LEAVE WORLD', disabled: busy, act: () => this.open('wdelete') });
+        }
+        acts.push({ label: 'BACK', act: () => this.back() });
+        list(acts, 104, 200, 13, 3);
         break;
       }
-      case 'delete':
+      case 'members': {
+        const ms = (this.wd?.members ?? []).filter((m) => !m.owner);
+        list(ms.map((m) => ({
+          label: m.username, detail: m.char ?? 'INVITED',
+          act: () => { this.member = m.username; this.open('mremove'); },
+        })), 62, 220, 12, 2);
+        list([{ label: 'BACK', act: () => this.back() }], 62 + Math.max(1, ms.length) * 14 + 6, 220, 13);
+        break;
+      }
+      case 'mremove':
         list([
           { label: 'NO, KEEP', act: () => this.back() },
-          { label: 'YES, DELETE', act: () => { deleteSave(this.save.id); this.save = null; this.open('characters'); } },
+          { label: 'YES, REMOVE', disabled: this.busy, act: () => this.removeMember() },
         ], 120);
         break;
-      case 'pause':
-        if (this.hooks.isGuest()) {
-          list([
-            { label: 'RESUME', act: () => this.hooks.resume() },
-            { label: 'SETTINGS', act: () => this.open('settings') },
-            { label: 'LEAVE GAME', act: () => this.hooks.leave() },
-          ], 100);
-          break;
-        }
+      case 'wdelete':
+        list([
+          { label: 'NO, KEEP', act: () => this.back() },
+          { label: this.world.role === 'owner' ? 'YES, DELETE' : 'YES, LEAVE', disabled: this.busy, act: () => this.dropWorld() },
+        ], 120);
+        break;
+      case 'pause': {
+        const owner = this.hooks.world()?.owner === auth.account.username;
         list([
           { label: 'RESUME', act: () => this.hooks.resume() },
-          { label: 'MULTIPLAYER', act: () => this.open('multi') },
+          ...(owner ? [{ label: 'INVITE USER', act: () => this.open('winvite') }] : []),
+          { label: `PLAYERS (${this.hooks.players().length + 1})`, act: () => this.open('players') },
           { label: 'SETTINGS', act: () => this.open('settings') },
-          { label: 'SAVE GAME', act: () => this.say(this.hooks.saveGame() ? 'SAVED' : 'COULD NOT SAVE (BROWSER STORAGE BLOCKED?)') },
-          { label: 'QUIT TO TITLE', act: () => this.hooks.quit() },
-        ], 96);
-        break;
-      case 'multi': {
-        const n = this.hooks.guests().length, pub = this.hooks.isPublic();
-        list([
-          { label: pub ? 'STOP BEING PUBLIC' : 'GO PUBLIC', act: () => { this.hooks.setPublic(!pub); this.say(pub ? 'YOUR GAME IS PRIVATE AGAIN' : 'OTHERS CAN NOW SEE YOUR GAME AND ASK TO JOIN'); } },
-          { label: 'INVITE A CHARACTER', act: () => this.open('invite') },
-          { label: `PLAYERS (${n})`, disabled: !n, act: () => this.open('players') },
-          { label: 'BACK', act: () => this.back() },
-        ], 96);
+          { label: 'SAVE GAME', disabled: this.busy, act: () => this.saveNow() },
+          { label: 'QUIT TO WORLDS', act: () => this.hooks.quit() },
+        ], 84);
         break;
       }
       case 'settings': {
@@ -472,32 +571,18 @@ export class Menu {
         ], 70, 220, 13);
         break;
       }
-      case 'request':
-        list([
-          { label: 'ACCEPT', act: () => this.answer(true) },
-          { label: 'DECLINE', act: () => this.answer(false) },
-        ], 120);
+      case 'players': {
+        const names = this.hooks.players();
+        list(names.map((n) => ({ label: n, disabled: true })), 62, 220, 12, 2);
+        list([{ label: 'BACK', act: () => this.back() }], 62 + names.length * 14 + 6, 220, 13);
         break;
-      case 'players':
-        list(this.hooks.guests().map((g) => ({ label: g.name, detail: 'KICK', act: () => { this.hooks.kick(g); this.say(`${g.name} WAS KICKED`); } })), 62, 220, 12, 2);
-        list([{ label: 'BACK', act: () => this.back() }], 62 + this.hooks.guests().length * 14 + 6, 220, 13);
-        break;
+      }
       case 'waiting':
         list([{ label: 'CANCEL', act: () => this.back() }], 130);
         break;
       case 'notice':
         list([{ label: 'OK', act: () => this.hooks.toTitle() }], 130);
         break;
-      case 'join': {
-        const games = this.hooks.games(this.save.name).slice(0, 8);
-        list(games.map((g) => ({
-          label: g.name, key2: `${g.id}/${g.via}`,
-          detail: g.via === 'invite' ? 'INVITED YOU' : `PUBLIC - ${g.players + 1} PLAYING`,
-          act: () => { this.joining = g; this.open('waiting'); this.hooks.ask(this.save, g); },
-        })), 62, 220, 12, 2);
-        list([{ label: 'BACK', act: () => this.back() }], 62 + Math.max(1, games.length) * 14 + 8, 220, 13);
-        break;
-      }
       case 'look': {
         // One row per option: LEFT / RIGHT (or clicking the < or > half)
         // steps through its values; A / Enter / a click steps forward.
@@ -508,25 +593,26 @@ export class Menu {
         });
         const y = 34 + OPTIONS.length * 13 + 4;
         [['RANDOM', () => { this.look = randomAppearance(); }],
-          ['CREATE CHARACTER', () => this.create()],
+          [this.busy ? 'MAKING...' : 'CREATE CHARACTER', () => this.create()],
           ['BACK', () => this.back()]]
           .forEach(([label, act], i) => items.push({ x, y: y + i * 15, w, h: 13, label, act }));
         break;
       }
-      case 'invite':
-      case 'name':
-        GRID.forEach((row, r) => [...row].forEach((ch, c) => items.push({
+      case 'winvite':
+      case 'wname':
+      case 'name': {
+        const grid = this.page === 'winvite' ? USER_GRID : GRID;
+        grid.forEach((row, r) => [...row].forEach((ch, c) => items.push({
           label: ch, key: true, x: GRID_X + c * CELL_W, y: GRID_Y + r * CELL_H, w: CELL_W - 2, h: CELL_H - 2,
           act: () => this.type(ch),
         })));
-        {
-          const y = GRID_Y + GRID.length * CELL_H + 6, bw = 40, gap = 5, x0 = (W - (4 * bw + 3 * gap)) / 2;
-          const invite = this.page === 'invite';
-          [invite ? ['CLEAR', () => { this.field = ''; }] : ['SPACE', () => this.type(' ')], ['DEL', () => this.erase()],
-            [invite ? 'SEND' : 'OK', () => this.submit()], ['BACK', () => this.back()]]
-            .forEach(([label, act], i) => items.push({ label, x: x0 + i * (bw + gap), y, w: bw, h: 13, act }));
-        }
+        const y = GRID_Y + grid.length * CELL_H + 6, bw = 40, gap = 5, x0 = (W - (4 * bw + 3 * gap)) / 2;
+        const invite = this.page === 'winvite';
+        [invite ? ['CLEAR', () => { this.field = ''; }] : ['SPACE', () => this.type(' ')], ['DEL', () => this.erase()],
+          [invite ? 'INVITE' : 'OK', () => this.submit()], ['BACK', () => this.back()]]
+          .forEach(([label, act], i) => items.push({ label, x: x0 + i * (bw + gap), y, w: bw, h: 13, act }));
         break;
+      }
     }
     this.items = items;
   }
@@ -534,7 +620,7 @@ export class Menu {
   back() {
     switch (this.page) {
       case 'register': if (!this.busy) this.open('login'); break;
-      case 'admin': this.open('characters'); break;
+      case 'admin': this.open('worlds'); break;
       case 'users': this.open('admin'); break;
       case 'ulist': this.open('users'); break;
       case 'uuser': this.open('ulist'); break;
@@ -545,24 +631,27 @@ export class Menu {
         this.focus = Math.max(0, this.items.findIndex((it) => it.field === f));
         break;
       }
-      case 'name': case 'character': this.open('characters'); break;
+      case 'wname': this.open('worlds'); break;
+      case 'world': this.world = null; this.open('worlds'); break;
+      case 'name': this.open('world'); break;
       case 'look': this.field = this.newName; this.open('name', { keepField: true }); break;
-      case 'join': case 'delete': this.open('character'); break;
-      case 'waiting': this.hooks.cancelJoin(); this.open('join'); break;
+      case 'winvite': this.open(this.hooks.world() ? 'pause' : 'world', { keepField: true }); break;
+      case 'members': case 'wdelete': this.open('world', { keepField: true }); break;
+      case 'mremove': this.open('members'); break;
+      case 'waiting': this.hooks.cancelJoin(); this.open('world'); break;
       case 'pause': this.hooks.resume(); break;
-      case 'multi': case 'settings': this.open('pause'); break;
-      case 'invite': case 'players': this.open('multi'); break;
-      case 'request': break; // answer it
+      case 'players': case 'settings': this.open('pause'); break;
       case 'notice': this.hooks.toTitle(); break;
     }
   }
 
   // --- Text entry ------------------------------------------------------------
 
-  get typing() { return this.page === 'name' || this.page === 'invite' || !!this.formField(); }
-  get fieldMax() { return this.page === 'invite' ? INVITE_MAX : this.page === 'entry' ? FIELDS[this.entryField].max : NAME_MAX; }
-
-  invitesFor(save) { return this.hooks.games(save.name).filter((g) => g.via === 'invite').length; }
+  get typing() { return ['name', 'wname', 'winvite'].includes(this.page) || !!this.formField(); }
+  get fieldMax() {
+    if (this.page === 'entry') return FIELDS[this.entryField].max;
+    return { winvite: INVITE_MAX, wname: WORLD_NAME_MAX }[this.page] ?? NAME_MAX;
+  }
 
   type(ch) {
     const f = this.formField();
@@ -573,9 +662,9 @@ export class Menu {
       return;
     }
     const max = this.fieldMax;
-    if (this.page === 'name' && ch === '/') return;
-    if (this.page === 'invite' && ch === '/' && this.field.includes('/')) return;
-    if (ch === ' ' && (!this.field || this.field.endsWith(' ') || this.page === 'invite')) return;
+    if (this.page === 'winvite' && !/^[A-Za-z0-9_-]$/.test(ch)) return;
+    if (this.page !== 'winvite' && ch === '_') return;
+    if (ch === ' ' && (!this.field || this.field.endsWith(' '))) return;
     if (this.field.length < max) this.field += ch.toUpperCase();
   }
 
@@ -589,49 +678,26 @@ export class Menu {
     if (this.page === 'entry') { this.back(); return; }
     if (this.formField()) { this.next(); return; }
     const v = this.field.trim();
-    if (this.page === 'name') {
+    if (this.busy) return;
+    if (this.page === 'wname') {
+      if (!v) return this.say('NAME YOUR WORLD FIRST');
+      this.addWorld(v);
+    } else if (this.page === 'name') {
       if (!v) return this.say('TYPE A NAME FIRST');
-      if (listSaves().some((s) => s.name === v)) return this.say('THAT NAME IS TAKEN');
       // Next: what they look like (a fresh look each time a name is picked).
       if (this.newName !== v || !this.look) this.look = defaultAppearance();
       this.newName = v;
       this.open('look');
-    } else if (this.page === 'invite') {
-      const inv = parseInvite(v);
-      if (!inv) return this.say('TYPE PLAYER ID / CHARACTER, LIKE HYST15/SAUD');
-      if (inv.id === this.hooks.myId()) return this.say("THAT'S YOUR OWN PLAYER ID");
-      this.hooks.invite(inv.id, inv.char);
-      this.field = '';
-      this.say(`INVITE SENT TO ${inv.id}/${inv.char}`);
+    } else if (this.page === 'winvite') {
+      if (!auth.USERNAME.test(v.toLowerCase())) return this.say('TYPE THEIR USERNAME (3-16 LETTERS, DIGITS, - OR _)');
+      this.sendInvite(v.toLowerCase());
     }
   }
 
-  // The look is picked: make the character (in plain peasant clothes).
-  create() {
-    if (listSaves().length >= MAX_SAVES) return this.say(`${MAX_SAVES} CHARACTERS MAX`);
-    this.save = createSave(this.newName, { ...this.look });
-    this.look = null;
-    this.newName = '';
-    this.open('character');
+  async saveNow() {
+    const ok = await this.busyCall('SAVING...', () => this.hooks.saveGame());
+    if (ok != null) this.say(ok ? 'SAVED' : "COULDN'T SAVE: CHECK YOUR CONNECTION");
   }
-
-  // Hosting: someone asks to join (main.js calls this). Requests queue up
-  // if several arrive at once.
-  ask(guest) {
-    this.asks.push(guest);
-    if (this.page !== 'request') { this.back0 = this.page; this.open('request'); }
-  }
-
-  answer(yes) {
-    const g = this.asks.shift();
-    if (g) (yes ? this.hooks.accept : this.hooks.decline)(g);
-    if (this.asks.length) { this.open('request'); return; }
-    this.open(this.back0 && this.back0 !== 'request' ? this.back0 : 'pause');
-    this.say(g ? `${g.name} ${yes ? 'IS JOINING' : 'WAS TURNED AWAY'}` : '');
-  }
-
-  // Joining: the guest's attempt moved on ('connecting').
-  joinStatus(msg) { if (this.page === 'waiting') this.say(msg); }
 
   // A message page, e.g. after being kicked (main.js calls this).
   notice(title, msg) {
@@ -848,23 +914,52 @@ export class Menu {
         if (FIELDS[this.entryField].secret) head(this.caps ? 'TYPING CAPITALS' : 'TYPING LOWER CASE', 36);
         this.drawField(renderer);
         break;
-      case 'characters':
+      case 'worlds':
         text(renderer, 'W3DG', W / 2, 14, 4, C.title, { align: 'center' });
-        head('CHOOSE YOUR CHARACTER', 48);
+        head('CHOOSE A WORLD', 48);
+        if (!this.worldList) text(renderer, 'LOADING' + '...'.slice(0, 1 + (this.time * 2 % 3 | 0)), W / 2, 62, 1, C.dim, { align: 'center' });
         break;
-      case 'character': {
-        const s = this.save;
-        text(renderer, s.name, W / 2, 40, 2, C.hi, { align: 'center' });
-        head(s.state ? `LAST PLAYED ${ago(s.played)} - ${playTimeText(s.playTime)} PLAYED` : 'A NEW CHARACTER', 64);
-        if (s.state) {
-          const st = s.state;
-          text(renderer, `HEALTH ${Math.ceil(st.health)}  STAMINA ${Math.round(st.stamina)}  MANA ${Math.round(st.mana)}`, W / 2, 78, 1, C.dim, { align: 'center' });
+      case 'world': {
+        const w = this.world, d = this.wd;
+        text(renderer, w.name, W / 2, 26, 2, C.hi, { align: 'center' });
+        text(renderer, `WORLD ID: ${w.id.toUpperCase()}`, W / 2, 46, 1, C.head, { align: 'center' });
+        text(renderer, w.role === 'owner' ? 'YOUR WORLD' : `${w.owner}'S WORLD`, W / 2, 58, 1, C.text, { align: 'center' });
+        if (!d) { text(renderer, 'LOADING' + '...'.slice(0, 1 + (this.time * 2 % 3 | 0)), W / 2, 76, 1, C.dim, { align: 'center' }); break; }
+        if (d.me) {
+          const st = d.me.state;
+          text(renderer, `YOUR CHARACTER: ${d.me.name}`, W / 2, 72, 1, C.text, { align: 'center' });
+          text(renderer, st ? `LAST PLAYED ${ago(d.me.played)} - ${playTimeText(d.me.playTime)} PLAYED` : 'NOT PLAYED YET', W / 2, 84, 1, C.dim, { align: 'center' });
+        } else {
+          text(renderer, w.role === 'owner' ? 'YOU HAVE NO CHARACTER HERE YET' : `${w.by ?? w.owner} INVITED YOU: MAKE A CHARACTER TO JOIN`, W / 2, 76, 1, C.dim, { align: 'center' });
         }
         break;
       }
-      case 'delete':
-        text(renderer, `DELETE ${this.save.name}?`, W / 2, 72, 2, C.title, { align: 'center' });
-        head('THIS CANNOT BE UNDONE', 96);
+      case 'wname':
+        text(renderer, 'ADD WORLD', W / 2, 14, 2, C.hi, { align: 'center' });
+        head('NAME YOUR WORLD', 36);
+        this.drawField(renderer);
+        break;
+      case 'winvite':
+        text(renderer, 'INVITE USER', W / 2, 14, 2, C.hi, { align: 'center' });
+        head(`THEIR USERNAME - TO PLAY IN ${(this.hooks.world() ?? this.world)?.name ?? ''}`, 36);
+        this.drawField(renderer);
+        break;
+      case 'members':
+        text(renderer, 'MEMBERS', W / 2, 20, 2, C.hi, { align: 'center' });
+        head('PICK SOMEONE TO REMOVE THEM', 42);
+        break;
+      case 'mremove':
+        text(renderer, `REMOVE ${this.member}?`, W / 2, 72, 2, C.title, { align: 'center' });
+        head('THEIR CHARACTER IN THIS WORLD IS DELETED', 96);
+        break;
+      case 'wdelete':
+        if (this.world.role === 'owner') {
+          text(renderer, `DELETE ${this.world.name}?`, W / 2, 72, 2, C.title, { align: 'center' });
+          head("EVERYONE'S CHARACTERS IN IT GO TOO", 96);
+        } else {
+          text(renderer, `LEAVE ${this.world.name}?`, W / 2, 72, 2, C.title, { align: 'center' });
+          head('YOUR CHARACTER IN IT IS DELETED', 96);
+        }
         break;
       case 'pause':
         text(renderer, 'PAUSED', W / 2, 54, 3, C.hi, { align: 'center' });
@@ -873,33 +968,17 @@ export class Menu {
         text(renderer, 'SETTINGS', W / 2, 36, 2, C.hi, { align: 'center' });
         head('MARGINS ARE SCREEN PIXELS', 56);
         break;
-      case 'multi':
-        text(renderer, 'MULTIPLAYER', W / 2, 36, 2, C.hi, { align: 'center' });
-        head(this.hooks.isPublic() ? 'YOUR GAME IS PUBLIC' : 'YOUR GAME IS PRIVATE', 60);
-        text(renderer, `YOUR PLAYER ID: ${this.hooks.myId()}`, W / 2, 74, 1, C.dim, { align: 'center' });
+      case 'waiting':
+        text(renderer, this.world?.name ?? '', W / 2, 66, 2, C.hi, { align: 'center' });
+        head('GOING IN' + '...'.slice(0, 1 + (this.time * 2 % 3 | 0)), 90);
         break;
-      case 'invite':
-        text(renderer, 'INVITE A CHARACTER', W / 2, 14, 2, C.hi, { align: 'center' });
-        head('PLAYER ID / CHARACTER NAME, E.G. HYST15/SAUD', 36);
-        this.drawField(renderer);
-        break;
-      case 'waiting': {
-        const g = this.joining;
-        text(renderer, g?.name ?? '', W / 2, 66, 2, C.hi, { align: 'center' });
-        head(g?.via === 'invite' ? 'JOINING THEIR GAME...' : 'ASKING TO JOIN... WAIT FOR THEM TO ACCEPT', 90);
-        break;
-      }
-      case 'request': {
-        const g = this.asks[0];
-        text(renderer, g?.name ?? '?', W / 2, 66, 2, C.hi, { align: 'center' });
-        head(`(PLAYER ${g?.id ?? '?'}) WANTS TO JOIN YOUR GAME`, 90);
-        if (this.asks.length > 1) text(renderer, `${this.asks.length - 1} MORE WAITING`, W / 2, 104, 1, C.dim, { align: 'center' });
-        break;
-      }
-      case 'players':
+      case 'players': {
         text(renderer, 'PLAYERS', W / 2, 20, 2, C.hi, { align: 'center' });
-        head('IN YOUR GAME', 42);
+        const h = this.hooks.hostName();
+        head(h === auth.account.username ? 'YOU ARE RUNNING THE WORLD' : `${h} IS RUNNING THE WORLD`, 42);
+        text(renderer, `AND YOU${this.hooks.players().length ? ':' : ', ON YOUR OWN'}`, W / 2, 52, 1, C.dim, { align: 'center' });
         break;
+      }
       case 'notice':
         text(renderer, this.noticeTitle ?? '', W / 2, 80, 2, C.hi, { align: 'center' });
         break;
@@ -909,22 +988,11 @@ export class Menu {
         break;
       case 'name':
         text(renderer, 'NEW CHARACTER', W / 2, 14, 2, C.hi, { align: 'center' });
-        head('NAME YOUR CHARACTER', 36);
+        head(`NAME YOUR CHARACTER IN ${this.world?.name ?? ''}`, 36);
         this.drawField(renderer);
         break;
-      case 'join': {
-        text(renderer, 'JOIN OTHER GAME', W / 2, 14, 2, C.hi, { align: 'center' });
-        head(`OTHERS CAN INVITE YOU AS ${this.hooks.myId()}/${this.save.name}`, 36);
-        if (!this.hooks.online()) {
-          text(renderer, 'CONNECTING TO THE LOBBY' + '...'.slice(0, 1 + (this.time * 2 % 3 | 0)), W / 2, 64, 1, C.dim, { align: 'center' });
-        } else if (!this.hooks.games(this.save.name).length) {
-          text(renderer, 'NO INVITES OR PUBLIC GAMES YET' + '...'.slice(0, 1 + (this.time * 2 % 3 | 0)), W / 2, 64, 1, C.dim, { align: 'center' });
-        }
-        break;
-      }
     }
-    if (['characters', 'character', 'name', 'delete'].includes(this.page)) {
-      text(renderer, `PLAYER ID: ${this.hooks.myId()}`, W - 4, 4, 1, C.dim, { align: 'right' });
+    if (['worlds', 'world', 'wname', 'name'].includes(this.page)) {
       if (auth.account.username) {
         text(renderer, auth.account.username, 4, 4, 1, C.dim);
         if (auth.account.role === 'admin') text(renderer, 'ADMIN', 4 + textWidth(auth.account.username + ' '), 4, 1, C.head);
@@ -993,8 +1061,7 @@ export class Menu {
     if (this.page === 'checking') return '';
     if (this.typing) return 'TYPE, OR PICK LETTERS - ENTER/START: OK  ESC/B: BACK';
     if (this.page === 'look' || this.page === 'settings') return 'ARROWS/D-PAD: CHOOSE, CHANGE  A: PICK  B: BACK';
-    if (this.page === 'request') return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK';
-    if (this.page === 'characters') return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK';
+    if (this.page === 'worlds') return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK';
     return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK  ESC/B: BACK';
   }
 }

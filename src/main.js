@@ -20,13 +20,14 @@ import { WEAPONS } from './weapons.js';
 import { Hud } from './hud.js';
 import { Gamepad } from './gamepad.js';
 import { Menu } from './menu.js';
-import { Host, Guest, Seeker } from './net.js';
-import { Lobby, pickTransport, myPlayerId } from './lobby.js';
+import { Host, Guest } from './net.js';
+import { Lobby } from './lobby.js';
+import { account } from './account.js';
 import { Puppet, playerPose, npcPose } from './puppet.js';
 import { Character } from './character.js';
 import { lookFor, cleanAppearance, sameAppearance } from './appearance.js';
 import { blobShadow, translationXZ } from './npc.js';
-import { storeSave } from './saves.js';
+import { getWorld, saveCharacter, saveOnExit } from './worlds.js';
 import './fullscreen.js';
 import { Touch } from './touch.js';
 
@@ -68,39 +69,42 @@ const hudText = document.getElementById('hud');
 let paused = false;      // a menu is up (or a test froze the world)
 let testPause = false;
 
-// --- Title menu, saves and the pause menu (see menu.js, saves.js) ----------
+// --- Title menu, worlds and the pause menu (see menu.js, worlds.js) -------
 //
-// The page opens on the title menu over a slow fly-round of the courtyard.
-// Picking a character puts you where that save left off. In game, P (or
-// Start) brings up the pause menu, from where you can save or quit. The
-// game also saves by itself every AUTOSAVE seconds and when the tab is
-// hidden or closed.
+// After logging in you pick a world (or add one, then make your character
+// for it). Playing puts your character where they were last saved in that
+// world. In game, P (or Start) brings up the pause menu. The game saves your
+// character to the server, inside the world, every AUTOSAVE seconds, when
+// the tab is hidden or closed, and on SAVE GAME / QUIT.
 
 const AUTOSAVE = 20;
 let mode = 'title';      // 'title' | 'game'
-let current = null;      // the save being played
+let current = null;      // { world: { id, name, owner }, char } being played
 let sinceSave = 0;       // seconds played since the last save
 
 // --- Playing together (see lobby.js, net.js, puppet.js) ---------------------
 //
-// Hosting (any game you're playing your own character in; it's private
-// until you GO PUBLIC or INVITE someone): your world runs here as usual; each guest who joins appears as
-// a puppet driven by the poses their browser sends, and ~15 times a second
-// everyone gets everyone else's pose plus the NPCs'.
-// Joined (a guest): you walk around in the host's world. The NPCs here
-// stand still and are puppets of the host's; nothing is saved to your
-// character while you're a guest (your own world stays where you left it).
+// Going into a world asks the server who's running it. Nobody: you run it
+// (you're its host) and your browser runs the NPCs. Someone: you join them.
+// Each player who joins the host appears as a puppet driven by the poses
+// their browser sends, and ~15 times a second everyone gets everyone else's
+// pose plus the NPCs'.
+// When the host leaves, everyone in the world is dropped and goes straight
+// back in, so one of them takes over running it (their NPCs carry on from
+// where the old host's were).
+// Everyone saves their own character to the server, whoever is hosting.
 //
 // For now players see each other move, swing, aim and so on, but hits only
-// count in your own world: a guest can't hurt the host's NPCs (or anyone)
+// count in the host's own browser: a guest can't hurt the NPCs (or anyone)
 // yet, and nobody can hurt a guest.
 
 const NET_RATE = 1 / 15;            // seconds between pose updates
-const playerId = myPlayerId();
-const lobby = new Lobby(playerId, pickTransport(playerId));
-const seeker = new Seeker(lobby);    // invites and public games, for joining
-let host = null;                     // a Host, while playing your own world
-let guest = null;                    // a Guest, while joining / joined
+const REJOIN_TRIES = 4;             // goes at getting back in after the host leaves
+let lobby = null;                   // made once logged in and going into a world
+let host = null;                    // a Host, while running the world
+let guest = null;                   // a Guest, while joining / joined
+let tries = 0;
+let netNote = '', netNoteUntil = 0; // a line under the game for a few seconds
 let netTimer = 0;
 const others = new Map();           // id -> Puppet: the other players
 const npcPuppets = npcs.map((n) => new Puppet(n.character, n.seed));
@@ -146,72 +150,138 @@ function freeze() {
   player.frozen = true;
 }
 
-const menu = new Menu(canvas, {
-  play(save) {
-    current = save;
-    player.setLook(lookFor(save.look));
-    applySave(save);
+function say(msg) { netNote = msg; netNoteUntil = performance.now() + 6000; }
+
+// In the game now (as host or guest): close the ENTERING page.
+function inGame() {
+  tries = 0;
+  if (mode !== 'game') {
     mode = 'game';
     menu.close();
     player.frozen = false;
-    host = new Host(lobby, save.name, cleanAppearance(save.look), {
-      request(g) {
-        if (!menu.active) freeze();
-        menu.ask(g);
-      },
-      change() {},
-    });
     capture();
-  },
-  myId: () => playerId,
-  online: () => lobby.connected,
-  games: (char) => seeker.list(char),
-  // Joining: ask the host of `entry` (an invite or a public game) to let
-  // character `save` in.
-  ask(save, entry) {
-    guest?.leave();
-    player.setLook(lookFor(save.look));
-    guest = new Guest(lobby, save.name, cleanAppearance(save.look), {
-      welcome() {
-        current = null; // nothing is saved while you're a guest
-        player.respawn();
-        mode = 'game';
-        menu.close();
-        player.frozen = false;
-      },
-      end(why) {
-        freeze();
-        menu.notice(mode === 'game' ? 'DISCONNECTED' : "COULDN'T JOIN", why);
-      },
-      world: guestWorld,
+  }
+}
+
+// Ask the server who runs the world, then run it or join whoever does.
+async function enter() {
+  const session = current;
+  if (!session) return;
+  tries++;
+  const r = await lobby.claim(session.world.id);
+  if (current !== session) return; // gave up meanwhile
+  if (r.error) return failed(r.error);
+  if (r.you) runWorld();
+  else joinWorld(r.host);
+}
+
+function failed(why) {
+  freeze();
+  guest?.leave(); guest = null;
+  host?.closeAll(); host = null;
+  menu.notice(mode === 'game' ? 'DISCONNECTED' : "COULDN'T GO IN", why);
+}
+
+// We run the world. Taking over from a host who left: the NPCs carry on
+// from where we last saw them.
+function runWorld() {
+  const { world, char } = current;
+  if (mode === 'game') {
+    npcs.forEach((n, i) => {
+      const p = npcPuppets[i];
+      if (p.pose && !p.pose.dead) { n.x = p.x; n.z = p.z; n.heading = p.h; }
     });
-    guest.ask(entry);
+    say('THE HOST LEFT: YOU ARE RUNNING THE WORLD NOW');
+  }
+  others.clear();
+  host = new Host(lobby, world.id, char.name, cleanAppearance(char.look), {
+    // Only members of the world get in (the server's list, fresh each time).
+    async member(u) {
+      const r = await getWorld(world.id);
+      return !!r.world?.members.some((m) => m.username === u && m.char);
+    },
+    change() {},
+  });
+  inGame();
+}
+
+function joinWorld(hostName) {
+  const { world, char } = current;
+  others.clear();
+  guest = new Guest(lobby, world.id, char.name, cleanAppearance(char.look), {
+    welcome() {
+      if (mode === 'game') say(`${hostName} IS RUNNING THE WORLD NOW`);
+      inGame();
+    },
+    end(why, hostLeft) {
+      guest = null;
+      others.clear();
+      if (hostLeft && current && tries < REJOIN_TRIES) {
+        // Back in, staggered a little so one of us wins and the rest join them.
+        setTimeout(enter, 300 + Math.random() * 1200);
+        return;
+      }
+      failed(why);
+    },
+    world: guestWorld,
+  });
+  guest.ask(hostName);
+}
+
+const menu = new Menu(canvas, {
+  // Go into `world` as `char` (their character in it).
+  play(world, char) {
+    current = { world, char };
+    tries = 0;
+    player.setLook(lookFor(char.look));
+    applySave(char.state);
+    if (!lobby) {
+      lobby = new Lobby(account.username, account.token);
+      // Our connection to the server dropped and came back: claim the
+      // world again if we're running it (the server forgot), or join
+      // whoever took it over meanwhile.
+      lobby.transport.onReconnect = async () => {
+        if (!host || !current) return;
+        const r = await lobby.claim(current.world.id);
+        if (r.error || r.you || !host) return;
+        host.closeAll(); host = null;
+        joinWorld(r.host);
+      };
+    }
+    menu.open('waiting');
+    enter();
   },
-  cancelJoin() { guest?.leave(); guest = null; },
+  cancelJoin() {
+    current = null;
+    guest?.leave(); guest = null;
+    if (host) { host.closeAll(); host = null; lobby.release(); }
+  },
   isGuest,
+  world: () => current?.world ?? null,
+  hostName: () => (host ? account.username : guest?.hostId ?? ''),
+  players: () => [...others.values()].map((p) => p.name),
   touchShown: () => touch.wanted,
-  guests: () => host?.players ?? [],
-  isPublic: () => !!host?.public,
-  setPublic: (on) => host?.setPublic(on),
-  invite: (id, char) => host?.invite(id, char),
-  accept: (g) => host.accept(g),
-  decline: (g) => host.decline(g),
-  kick: (g) => host.kick(g),
   resume() {
     menu.close();
     player.frozen = false;
     capture();
   },
   saveGame,
-  leave() { guest?.leave(); location.reload(); },
-  toTitle() { guest?.leave(); location.reload(); },
-  quit() {
-    saveGame();
-    host?.closeAll();
-    // Back to a fresh world on the title menu.
-    location.reload();
+  toTitle() { leave(false); },
+  async quit() {
+    await Promise.race([saveGame(), new Promise((r) => setTimeout(r, 2500))]);
+    leave(true);
   },
 });
+
+// Leave the world (others take over if we ran it) and go back to the title.
+function leave() {
+  guest?.leave();
+  host?.closeAll();
+  lobby?.release();
+  current = null;
+  location.reload();
+}
 window.addEventListener('pagehide', () => { host?.closeAll(); guest?.leave(); });
 player.frozen = true;
 menu.start(); // the login page first, unless still logged in
@@ -227,10 +297,10 @@ function openPause() {
   menu.open('pause');
 }
 
-// Put the player where `save` left off (or at the spawn point, fresh).
-function applySave(save) {
+// Put the player where their character was saved (or at the spawn
+// point, fresh: `st` is null for a new character).
+function applySave(st) {
   player.respawn();
-  const st = save.state;
   if (!st) return;
   player.x = st.x; player.z = st.z;
   player.yaw = st.yaw; player.pitch = st.pitch ?? 0;
@@ -254,20 +324,30 @@ function snapshot() {
   };
 }
 
-function saveGame() {
+// Save the character into the world on the server. Resolves true if it
+// worked. If the server says we're not in the world any more (the owner
+// removed us, or deleted it), out we go.
+async function saveGame(onExit = false) {
   if (mode !== 'game' || !current) return false;
-  current.state = snapshot();
-  current.playTime = (current.playTime ?? 0) + sinceSave;
+  const { world, char } = current;
+  char.state = snapshot();
+  char.playTime = (char.playTime ?? 0) + sinceSave;
   sinceSave = 0;
-  return storeSave(current);
+  if (onExit) { saveOnExit(world.id, char.state, char.playTime); return true; }
+  const r = await saveCharacter(world.id, char.state, char.playTime);
+  if (r.status === 404 && current) {
+    current = null;
+    failed('YOU ARE NOT IN THIS WORLD ANY MORE');
+  }
+  return !r.error;
 }
 
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveGame(); });
-window.addEventListener('pagehide', saveGame);
+window.addEventListener('pagehide', () => saveGame(true));
 
 function updateHud(fps) {
   if (mode === 'title') {
-    hudText.innerHTML = '<span class="dim">mouse, keyboard, gamepad or touch · saves stay in this browser</span>';
+    hudText.innerHTML = '<span class="dim">mouse, keyboard, gamepad or touch · worlds and saves are kept on the server</span>';
     return;
   }
   const s = renderer.settings;
@@ -276,7 +356,9 @@ function updateHud(fps) {
   const st = player.stats;
   const pools = `HP ${Math.ceil(st.health)} · ST ${Math.round(st.stamina)}${st.out.stamina ? ' (winded)' : ''} · MP ${Math.round(st.mana)}`;
   const fighting = npcs.filter((n) => n.foe === player).length;
+  if (performance.now() > netNoteUntil) netNote = '';
   hudText.innerHTML =
+    (netNote ? `<span style="color:#f97">${netNote}</span><br>` : '') +
     Object.entries(toggles).map(([c, n]) => flag(c, n)).join(' ') +
     ` <span class="dim">[V] view ${VIEWS.indexOf(view.mode) + 1}: ${VIEW_NAMES[view.mode]} · [Q] ${player.weapon.name} · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
     (touch.wanted ? `<br><span class="dim">touch: left thumb move · ❚❚ pause · drag right side to look · ATTACK ${player.weapon.type === 'melee' ? 'swing' : 'hold + drag to aim, let go to ' + (player.weapon.type === 'rapid' ? 'lower (let go and tap again quickly to breathe fire)' : 'shoot') + ', drop on ✕ to cancel'}</span>` : '') +
@@ -425,7 +507,6 @@ function frame(now) {
     hud.update(dt, player);
   }
   // Send poses (also while paused, so others see you standing there).
-  host?.update(dt);
   netTimer += dt;
   if (netTimer >= NET_RATE) {
     netTimer = 0;
@@ -525,4 +606,4 @@ function previewFrame(dt) {
 requestAnimationFrame(frame);
 
 // Small hook for automated checks: lets a test place the camera directly.
-window.__w3dg = { player, renderer, scene, npcs, view, arrows, hud, WEAPONS, menu, others, setPaused: (p) => { testPause = p; } };
+window.__w3dg = { player, renderer, scene, npcs, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current }), setPaused: (p) => { testPause = p; } };
