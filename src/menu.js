@@ -4,12 +4,13 @@
 //   characters   page 1: your saved characters, and NEW CHARACTER
 //   name         typing a new character's name
 //   character    page 2: PLAY / CONTINUE, JOIN OTHER GAME, DELETE
-//   join         page 3: pasting the code another player gives you
-//   reply        joining: the reply code to send back to the host
+//   join         page 3: invites for this character, and public games
+//   waiting      joining: asked, waiting for the host / connecting
 //   delete       "are you sure?"
-//   pause        in game: RESUME, INVITE A PLAYER, PLAYERS, SAVE, QUIT
+//   pause        in game: RESUME, MULTIPLAYER, SAVE GAME, QUIT TO TITLE
 //                (joined to someone else's game: RESUME, LEAVE GAME)
-//   invite       hosting: your invite code out, their reply code in
+//   multi        hosting: GO PUBLIC, INVITE A CHARACTER, PLAYERS
+//   invite       hosting: type "playerid/character" to invite
 //   request      hosting: "SOMEONE WANTS TO JOIN" - ACCEPT / DECLINE
 //   players      hosting: who's in your game, with KICK
 //   notice       a message and OK (kicked, declined, connection lost)
@@ -17,11 +18,10 @@
 // Works the same with the mouse (point and click, or tap on a phone), the
 // keyboard (arrows / WASD, Enter, Esc) and a gamepad (D-pad or left stick,
 // A to pick, B to go back). Text is typed on the keyboard or picked letter
-// by letter from the on-screen grid. Join codes are long (they carry the
-// connection details, since there's no server), so they're pasted, not typed.
+// by letter from the on-screen grid.
 
 import { text, textWidth, rgb, hasGlyph } from './font.js';
-import { copyText } from './net.js';
+import { parseInvite } from './net.js';
 import { listSaves, createSave, deleteSave, MAX_SAVES, NAME_MAX, ago, playTimeText } from './saves.js';
 
 const W = 320, H = 240;
@@ -41,7 +41,8 @@ const C = {
 };
 
 // The on-screen letter grid for typing (rows of keys).
-const GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', "456789-'"];
+const GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', "456789-'/"];
+const INVITE_MAX = 22;
 const CELL_W = 18, CELL_H = 14, GRID_X = (W - GRID[0].length * CELL_W) / 2, GRID_Y = 92;
 
 // Gamepad (standard mapping).
@@ -66,9 +67,13 @@ export class Menu {
     this.padHeld = new Set();
     this.repeat = { dir: null, t: 0 };
 
+    this.asks = [];        // hosting: join requests waiting for an answer
     window.addEventListener('keydown', (e) => this.onKey(e), true);
     document.addEventListener('paste', (e) => {
-      if (this.active && (this.page === 'join' || this.page === 'invite')) { e.preventDefault(); this.pasted(e.clipboardData?.getData('text')); }
+      if (this.active && this.typing) {
+        e.preventDefault();
+        for (const ch of e.clipboardData?.getData('text') ?? '') if (hasGlyph(ch) || ch === ' ') this.type(ch);
+      }
     });
     canvas.addEventListener('mousemove', (e) => {
       if (!this.active || document.pointerLockElement) return;
@@ -89,8 +94,7 @@ export class Menu {
     this.active = true;
     if (page !== this.page) this.note = '';
     this.page = page;
-    if (page === 'name' || page === 'join') this.field = '';
-    if (page === 'invite') this.startInvite();
+    if (page === 'name' || page === 'invite') this.field = '';
     this.build();
     if (!keepFocus) this.focus = this.items.findIndex((it) => !it.disabled);
     if (document.pointerLockElement) document.exitPointerLock();
@@ -127,7 +131,7 @@ export class Menu {
         const s = this.save;
         list([
           { label: s.state ? 'CONTINUE' : 'PLAY', act: () => this.hooks.play(s) },
-          { label: 'JOIN OTHER GAME', act: () => this.open('join') },
+          { label: this.invitesFor(s) ? `JOIN OTHER GAME (${this.invitesFor(s)} INVITE${this.invitesFor(s) > 1 ? 'S' : ''})` : 'JOIN OTHER GAME', act: () => this.open('join') },
           { label: 'DELETE CHARACTER', act: () => this.open('delete') },
           { label: 'BACK', act: () => this.back() },
         ], 104);
@@ -147,50 +151,50 @@ export class Menu {
           ], 100);
           break;
         }
-        {
-          const n = this.hooks.guests().length;
-          list([
-            { label: 'RESUME', act: () => this.hooks.resume() },
-            { label: 'INVITE A PLAYER', act: () => this.open('invite') },
-            { label: `PLAYERS (${n})`, disabled: !n, act: () => this.open('players') },
-            { label: 'SAVE GAME', act: () => this.say(this.hooks.saveGame() ? 'SAVED' : 'COULD NOT SAVE (BROWSER STORAGE BLOCKED?)') },
-            { label: 'QUIT TO TITLE', act: () => this.hooks.quit() },
-          ], 92);
-        }
-        break;
-      case 'invite':
         list([
-          { label: this.code ? 'COPY INVITE CODE' : 'MAKING CODE...', disabled: !this.code, act: () => this.copy() },
-          { label: 'PASTE THEIR REPLY', disabled: !this.code, act: () => this.pasteFromClipboard() },
-          { label: 'BACK', act: () => this.back() },
-        ], 118);
+          { label: 'RESUME', act: () => this.hooks.resume() },
+          { label: 'MULTIPLAYER', act: () => this.open('multi') },
+          { label: 'SAVE GAME', act: () => this.say(this.hooks.saveGame() ? 'SAVED' : 'COULD NOT SAVE (BROWSER STORAGE BLOCKED?)') },
+          { label: 'QUIT TO TITLE', act: () => this.hooks.quit() },
+        ], 96);
         break;
+      case 'multi': {
+        const n = this.hooks.guests().length, pub = this.hooks.isPublic();
+        list([
+          { label: pub ? 'STOP BEING PUBLIC' : 'GO PUBLIC', act: () => { this.hooks.setPublic(!pub); this.say(pub ? 'YOUR GAME IS PRIVATE AGAIN' : 'OTHERS CAN NOW SEE YOUR GAME AND ASK TO JOIN'); } },
+          { label: 'INVITE A CHARACTER', act: () => this.open('invite') },
+          { label: `PLAYERS (${n})`, disabled: !n, act: () => this.open('players') },
+          { label: 'BACK', act: () => this.back() },
+        ], 96);
+        break;
+      }
       case 'request':
         list([
-          { label: 'ACCEPT', act: () => { this.hooks.accept(this.asker); this.asker = null; this.open('pause'); this.say('JOINED'); } },
-          { label: 'DECLINE', act: () => { this.hooks.decline(this.asker); this.asker = null; this.open('pause'); } },
+          { label: 'ACCEPT', act: () => this.answer(true) },
+          { label: 'DECLINE', act: () => this.answer(false) },
         ], 120);
         break;
       case 'players':
         list(this.hooks.guests().map((g) => ({ label: g.name, detail: 'KICK', act: () => { this.hooks.kick(g); this.say(`${g.name} WAS KICKED`); } })), 62, 220, 12, 2);
         list([{ label: 'BACK', act: () => this.back() }], 62 + this.hooks.guests().length * 14 + 6, 220, 13);
         break;
-      case 'reply':
-        list([
-          { label: this.code ? 'COPY REPLY CODE' : 'MAKING CODE...', disabled: !this.code, act: () => this.copy() },
-          { label: 'CANCEL', act: () => this.back() },
-        ], 118);
+      case 'waiting':
+        list([{ label: 'CANCEL', act: () => this.back() }], 130);
         break;
       case 'notice':
         list([{ label: 'OK', act: () => this.hooks.toTitle() }], 130);
         break;
-      case 'join':
-        list([
-          { label: 'PASTE CODE', act: () => this.pasteFromClipboard() },
-          { label: 'JOIN', act: () => this.submit() },
-          { label: 'BACK', act: () => this.back() },
-        ], 96);
+      case 'join': {
+        const games = this.hooks.games(this.save.name).slice(0, 8);
+        list(games.map((g) => ({
+          label: g.name, key2: `${g.id}/${g.via}`,
+          detail: g.via === 'invite' ? 'INVITED YOU' : `PUBLIC - ${g.players + 1} PLAYING`,
+          act: () => { this.joining = g; this.open('waiting'); this.hooks.ask(this.save, g); },
+        })), 62, 220, 12, 2);
+        list([{ label: 'BACK', act: () => this.back() }], 62 + Math.max(1, games.length) * 14 + 8, 220, 13);
         break;
+      }
+      case 'invite':
       case 'name':
         GRID.forEach((row, r) => [...row].forEach((ch, c) => items.push({
           label: ch, key: true, x: GRID_X + c * CELL_W, y: GRID_Y + r * CELL_H, w: CELL_W - 2, h: CELL_H - 2,
@@ -198,7 +202,9 @@ export class Menu {
         })));
         {
           const y = GRID_Y + GRID.length * CELL_H + 6, bw = 40, gap = 5, x0 = (W - (4 * bw + 3 * gap)) / 2;
-          [['SPACE', () => this.type(' ')], ['DEL', () => this.erase()], ['OK', () => this.submit()], ['BACK', () => this.back()]]
+          const invite = this.page === 'invite';
+          [invite ? ['CLEAR', () => { this.field = ''; }] : ['SPACE', () => this.type(' ')], ['DEL', () => this.erase()],
+            [invite ? 'SEND' : 'OK', () => this.submit()], ['BACK', () => this.back()]]
             .forEach(([label, act], i) => items.push({ label, x: x0 + i * (bw + gap), y, w: bw, h: 13, act }));
         }
         break;
@@ -210,9 +216,10 @@ export class Menu {
     switch (this.page) {
       case 'name': case 'character': this.open('characters'); break;
       case 'join': case 'delete': this.open('character'); break;
-      case 'reply': this.hooks.cancelJoin(); this.open('join'); break;
+      case 'waiting': this.hooks.cancelJoin(); this.open('join'); break;
       case 'pause': this.hooks.resume(); break;
-      case 'invite': case 'players': this.open('pause'); break;
+      case 'multi': this.open('pause'); break;
+      case 'invite': case 'players': this.open('multi'); break;
       case 'request': break; // answer it
       case 'notice': this.hooks.toTitle(); break;
     }
@@ -220,11 +227,16 @@ export class Menu {
 
   // --- Text entry ------------------------------------------------------------
 
-  get typing() { return this.page === 'name'; }
+  get typing() { return this.page === 'name' || this.page === 'invite'; }
+  get fieldMax() { return this.page === 'invite' ? INVITE_MAX : NAME_MAX; }
+
+  invitesFor(save) { return this.hooks.games(save.name).filter((g) => g.via === 'invite').length; }
 
   type(ch) {
-    const max = NAME_MAX;
-    if (this.page === 'name' && ch === ' ' && (!this.field || this.field.endsWith(' '))) return;
+    const max = this.fieldMax;
+    if (this.page === 'name' && ch === '/') return;
+    if (this.page === 'invite' && ch === '/' && this.field.includes('/')) return;
+    if (ch === ' ' && (!this.field || this.field.endsWith(' ') || this.page === 'invite')) return;
     if (this.field.length < max) this.field += ch.toUpperCase();
   }
 
@@ -237,62 +249,39 @@ export class Menu {
       if (listSaves().some((s) => s.name === v)) return this.say('THAT NAME IS TAKEN');
       this.save = createSave(v);
       this.open('character');
-    } else if (this.page === 'join') {
-      if (!v) return this.say('PASTE THE CODE FIRST');
-      this.code = null;
-      this.open('reply');
-      this.hooks.join(this.save, v).then(
-        (code) => { if (this.page === 'reply') { this.code = code; this.focus = 0; this.say(''); } },
-        (err) => { if (this.page === 'reply') { this.open('join'); this.say(err.message || "COULDN'T READ THAT CODE"); } });
+    } else if (this.page === 'invite') {
+      const inv = parseInvite(v);
+      if (!inv) return this.say('TYPE PLAYER ID / CHARACTER, LIKE HYST15/SAUD');
+      if (inv.id === this.hooks.myId()) return this.say("THAT'S YOUR OWN PLAYER ID");
+      this.hooks.invite(inv.id, inv.char);
+      this.field = '';
+      this.say(`INVITE SENT TO ${inv.id}/${inv.char}`);
     }
   }
 
-  // Hosting: make an invite code for the invite page.
-  startInvite() {
-    this.code = null;
-    this.hooks.makeInvite().then(
-      (code) => { if (this.page === 'invite') { this.code = code; this.focus = 0; } },
-      () => { if (this.page === 'invite') this.say("THIS BROWSER CAN'T CONNECT TO OTHER PLAYERS"); });
-  }
-
-  async copy() {
-    this.say(await copyText(this.code) ? 'COPIED: NOW SEND IT TO THEM' : "COULDN'T COPY: YOUR BROWSER BLOCKED IT");
-  }
-
-  // Hosting: someone asks to join (main.js calls this).
+  // Hosting: someone asks to join (main.js calls this). Requests queue up
+  // if several arrive at once.
   ask(guest) {
-    this.asker = guest;
-    this.open('request');
+    this.asks.push(guest);
+    if (this.page !== 'request') { this.back0 = this.page; this.open('request'); }
   }
+
+  answer(yes) {
+    const g = this.asks.shift();
+    if (g) (yes ? this.hooks.accept : this.hooks.decline)(g);
+    if (this.asks.length) { this.open('request'); return; }
+    this.open(this.back0 && this.back0 !== 'request' ? this.back0 : 'pause');
+    this.say(g ? `${g.name} ${yes ? 'IS JOINING' : 'WAS TURNED AWAY'}` : '');
+  }
+
+  // Joining: the guest's attempt moved on ('connecting').
+  joinStatus(msg) { if (this.page === 'waiting') this.say(msg); }
 
   // A message page, e.g. after being kicked (main.js calls this).
   notice(title, msg) {
     this.noticeTitle = title;
     this.open('notice');
     this.say(msg);
-  }
-
-  // Join codes arrive by paste: Ctrl+V / Cmd+V (the paste event), or the
-  // PASTE CODE button, which reads the clipboard (the browser may ask).
-  pasted(str) {
-    if (this.page === 'invite') {
-      if (!this.code) return;
-      this.say('CONNECTING...');
-      this.hooks.takeReply(str).then(
-        () => { if (this.page === 'invite') this.say('CONNECTING... THEY WILL ASK TO JOIN IN A MOMENT'); },
-        (err) => { if (this.page === 'invite') this.say(err.message || "COULDN'T READ THAT CODE"); });
-      return;
-    }
-    this.field = (str ?? '').replace(/\s+/g, '');
-    this.say(this.field ? 'CODE PASTED' : 'THE CLIPBOARD IS EMPTY');
-  }
-
-  async pasteFromClipboard() {
-    try {
-      this.pasted(await navigator.clipboard.readText());
-    } catch {
-      this.say('PRESS CTRL+V (CMD+V ON MAC) TO PASTE');
-    }
   }
 
   say(msg) { this.note = msg; this.noteTime = 0; }
@@ -441,23 +430,29 @@ export class Menu {
       case 'pause':
         text(renderer, 'PAUSED', W / 2, 54, 3, C.hi, { align: 'center' });
         break;
+      case 'multi':
+        text(renderer, 'MULTIPLAYER', W / 2, 36, 2, C.hi, { align: 'center' });
+        head(this.hooks.isPublic() ? 'YOUR GAME IS PUBLIC' : 'YOUR GAME IS PRIVATE', 60);
+        text(renderer, `YOUR PLAYER ID: ${this.hooks.myId()}`, W / 2, 74, 1, C.dim, { align: 'center' });
+        break;
       case 'invite':
-        text(renderer, 'INVITE A PLAYER', W / 2, 14, 2, C.hi, { align: 'center' });
-        head('1. COPY YOUR CODE AND SEND IT TO THEM', 36);
-        this.drawCode(renderer, this.code, 'MAKING YOUR CODE...');
-        text(renderer, '2. THEY PASTE IT AND SEND A REPLY CODE BACK', W / 2, 86, 1, C.head, { align: 'center' });
-        text(renderer, '3. PASTE THEIR REPLY HERE (CTRL+V)', W / 2, 98, 1, C.head, { align: 'center' });
+        text(renderer, 'INVITE A CHARACTER', W / 2, 14, 2, C.hi, { align: 'center' });
+        head('PLAYER ID / CHARACTER NAME, E.G. HYST15/SAUD', 36);
+        this.drawField(renderer);
         break;
-      case 'reply':
-        text(renderer, 'JOIN OTHER GAME', W / 2, 14, 2, C.hi, { align: 'center' });
-        head('SEND THIS REPLY CODE BACK TO THE HOST', 36);
-        this.drawCode(renderer, this.code, 'MAKING YOUR REPLY...');
-        text(renderer, this.code ? 'THEN WAIT HERE FOR THEM TO ACCEPT' : '', W / 2, 90, 1, C.head, { align: 'center' });
+      case 'waiting': {
+        const g = this.joining;
+        text(renderer, g?.name ?? '', W / 2, 66, 2, C.hi, { align: 'center' });
+        head(g?.via === 'invite' ? 'JOINING THEIR GAME...' : 'ASKING TO JOIN... WAIT FOR THEM TO ACCEPT', 90);
         break;
-      case 'request':
-        text(renderer, this.asker?.name ?? '?', W / 2, 66, 2, C.hi, { align: 'center' });
-        head('WANTS TO JOIN YOUR GAME', 90);
+      }
+      case 'request': {
+        const g = this.asks[0];
+        text(renderer, g?.name ?? '?', W / 2, 66, 2, C.hi, { align: 'center' });
+        head(`(PLAYER ${g?.id ?? '?'}) WANTS TO JOIN YOUR GAME`, 90);
+        if (this.asks.length > 1) text(renderer, `${this.asks.length - 1} MORE WAITING`, W / 2, 104, 1, C.dim, { align: 'center' });
         break;
+      }
       case 'players':
         text(renderer, 'PLAYERS', W / 2, 20, 2, C.hi, { align: 'center' });
         head('IN YOUR GAME', 42);
@@ -470,11 +465,19 @@ export class Menu {
         head('NAME YOUR CHARACTER', 36);
         this.drawField(renderer);
         break;
-      case 'join':
+      case 'join': {
         text(renderer, 'JOIN OTHER GAME', W / 2, 14, 2, C.hi, { align: 'center' });
-        head('PASTE THE CODE THE HOST SENT YOU', 36);
-        this.drawCode(renderer, this.field, 'NO CODE YET');
+        head(`OTHERS CAN INVITE YOU AS ${this.hooks.myId()}/${this.save.name}`, 36);
+        if (!this.hooks.online()) {
+          text(renderer, 'CONNECTING TO THE LOBBY' + '...'.slice(0, 1 + (this.time * 2 % 3 | 0)), W / 2, 64, 1, C.dim, { align: 'center' });
+        } else if (!this.hooks.games(this.save.name).length) {
+          text(renderer, 'NO INVITES OR PUBLIC GAMES YET' + '...'.slice(0, 1 + (this.time * 2 % 3 | 0)), W / 2, 64, 1, C.dim, { align: 'center' });
+        }
         break;
+      }
+    }
+    if (['characters', 'character', 'name', 'delete'].includes(this.page)) {
+      text(renderer, `PLAYER ID: ${this.hooks.myId()}`, W - 4, 4, 1, C.dim, { align: 'right' });
     }
     this.items.forEach((it, i) => this.drawItem(renderer, it, i === this.focus));
     if (this.note) text(renderer, this.note, W / 2, 206, 1, this.noteTime < 0.25 && (this.noteTime * 16 & 1) ? C.hi : C.note, { align: 'center' });
@@ -482,20 +485,12 @@ export class Menu {
   }
 
   drawField(renderer) {
-    const max = NAME_MAX;
-    const scale = 2, w = textWidth('M'.repeat(max), scale) + 12, h = 7 * scale + 8;
+    const max = this.fieldMax;
+    const scale = max > 16 ? 1 : 2, w = Math.max(160, textWidth('M'.repeat(max), scale) + 12), h = 7 * scale + 8;
     const x = (W - w) / 2, y = 54;
     rect(renderer, x, y, w, h, C.box, C.boxEdge);
     const shown = this.field + (this.time * 2.5 & 1 && this.field.length < max ? '_' : ' ');
     text(renderer, shown, x + 6, y + 4, scale, C.hi);
-  }
-
-  // The pasted join code: too long to show, so its start and its length.
-  drawCode(renderer, f, empty) {
-    const w = 220, h = 22, x = (W - w) / 2, y = 54;
-    rect(renderer, x, y, w, h, C.box, C.boxEdge);
-    const shown = !f ? empty : f.length > 22 ? `${f.slice(0, 16)}... ${f.length}` : f;
-    text(renderer, shown, W / 2, y + 8, 1, f ? C.hi : C.dim, { align: 'center', shadow: null });
   }
 
   drawItem(renderer, it, sel) {
@@ -518,7 +513,6 @@ export class Menu {
 
   hint() {
     if (this.typing) return 'TYPE, OR PICK LETTERS - ENTER/START: OK  ESC/B: BACK';
-    if (this.page === 'join') return 'CTRL+V OR PASTE CODE  ENTER/A: PICK  ESC/B: BACK';
     if (this.page === 'request') return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK';
     if (this.page === 'characters') return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK';
     return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK  ESC/B: BACK';

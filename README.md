@@ -39,26 +39,38 @@ left stick, A pick, B back, X delete a letter, Start OK).
 
 ## Playing together
 
-No server: the two browsers connect directly (WebRTC), and the players
-swap two codes through any chat app to set that up.
+Every browser gets its own player id the first time the game opens (four
+letters and two digits, like `hyst15`; shown top right on the title menu).
 
-1. Host: in game, **P** → **Invite a player** → **Copy invite code**, send it.
-2. Joiner: pick a character → **Join other game** → paste it → **Join** →
-   **Copy reply code**, send it back.
-3. Host: on the invite page, paste the reply (Ctrl+V or **Paste their
-   reply**). The host then gets **Accept / Decline**.
-4. Host: **P** → **Players** lists who's in, with **Kick**.
+Hosting, from the pause menu (P / Start) → **Multiplayer**:
 
-The joiner walks around in the host's world and everyone sees everyone
-move, swing, aim and block; the NPCs are run by the host. For now hits
-only count in your own world (a joiner can't hurt anyone and can't be
-hurt), and nothing is saved to the joiner's character while joined. The
-world keeps running behind the pause menu while others are in it.
+- **Go public**: your game shows up for everyone on their **Join other
+  game** page. Someone asking to join gets you an **Accept / Decline**.
+- **Invite a character**: type `playerid/character`, e.g. `hyst15/saud`.
+  The invite shows on that character's **Join other game** page; picking it
+  joins straight away.
+- **Players**: who's in, with **Kick**.
 
-A public STUN server (Google's) is used only so each browser can learn its
-own internet address; no game data goes through it. Some strict networks
-(offices, some mobile carriers) block direct connections; those would need
-a relay server.
+Joining: pick your character → **Join other game** → pick an invite or a
+public game.
+
+Joiners walk around in the host's world and everyone sees everyone move,
+swing, aim and block; the host runs the NPCs. For now hits only count in
+your own world (a joiner can't hurt anyone and can't be hurt), and nothing
+is saved to a joiner's character while joined.
+
+How it's wired: a tiny lobby server (`server/`, a Cloudflare Worker) only
+passes the short "here's a public game / you're invited / let me in"
+messages and helps the browsers connect; the game itself then runs straight
+between the browsers (WebRTC). Google's public STUN server tells each
+browser its own internet address. Some strict networks block direct
+connections.
+
+The lobby server deploys itself (`.github/workflows/deploy-lobby.yml`)
+when `server/` changes on main, using the repository secrets
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. To run it locally:
+`cd server && npx wrangler dev`, then open the game with
+`?lobby=ws://localhost:8787` (add `&pid=someone` for extra tabs).
 
 ## Controls (test scene)
 

@@ -20,7 +20,8 @@ import { WEAPONS } from './weapons.js';
 import { Hud } from './hud.js';
 import { Gamepad } from './gamepad.js';
 import { Menu } from './menu.js';
-import { Host, Guest } from './net.js';
+import { Host, Guest, Seeker } from './net.js';
+import { Lobby, pickTransport, myPlayerId } from './lobby.js';
 import { Puppet, playerPose, npcPose } from './puppet.js';
 import { Character, PLAYER_LOOK } from './character.js';
 import { storeSave } from './saves.js';
@@ -77,9 +78,10 @@ let mode = 'title';      // 'title' | 'game'
 let current = null;      // the save being played
 let sinceSave = 0;       // seconds played since the last save
 
-// --- Playing together (see net.js, puppet.js) -------------------------------
+// --- Playing together (see lobby.js, net.js, puppet.js) ---------------------
 //
-// Hosting: your world runs here as usual; each guest who joins appears as
+// Hosting (any game you're playing your own character in; it's private
+// until you GO PUBLIC or INVITE someone): your world runs here as usual; each guest who joins appears as
 // a puppet driven by the poses their browser sends, and ~15 times a second
 // everyone gets everyone else's pose plus the NPCs'.
 // Joined (a guest): you walk around in the host's world. The NPCs here
@@ -92,7 +94,10 @@ let sinceSave = 0;       // seconds played since the last save
 
 const NET_RATE = 1 / 15;            // seconds between pose updates
 const GUEST_COLORS = [[96, 34, 30], [46, 70, 40], [80, 70, 30], [58, 44, 82], [90, 90, 96]];
-let host = null;                     // a Host, once you've invited someone
+const playerId = myPlayerId();
+const lobby = new Lobby(playerId, pickTransport(playerId));
+const seeker = new Seeker(lobby);    // invites and public games, for joining
+let host = null;                     // a Host, while playing your own world
 let guest = null;                    // a Guest, while joining / joined
 let netTimer = 0;
 const others = new Map();           // id -> Puppet: the other players
@@ -112,9 +117,9 @@ function otherPlayer(id, name) {
 }
 
 function hostTick() {
-  for (const g of host.guests) if (g.state === 'in' && g.pose) otherPlayer(g.id, g.name).set(g.pose);
-  for (const id of others.keys()) if (!host.players.some((g) => g.id === id)) others.delete(id);
-  host.broadcast({ name: current?.name ?? 'HOST', pose: playerPose(player) }, npcs.map(npcPose));
+  for (const g of host.players) if (g.pose) otherPlayer(g.num, g.name).set(g.pose);
+  for (const id of others.keys()) if (!host.players.some((g) => g.num === id)) others.delete(id);
+  if (host.players.length) host.broadcast(playerPose(player), npcs.map(npcPose));
 }
 
 function guestWorld(m) {
@@ -139,12 +144,23 @@ const menu = new Menu(canvas, {
     mode = 'game';
     menu.close();
     player.frozen = false;
+    host = new Host(lobby, save.name, {
+      request(g) {
+        if (!menu.active) freeze();
+        menu.ask(g);
+      },
+      change() {},
+    });
     capture();
   },
-  // Joining: the host's invite code was pasted. Resolves to the reply code.
-  join(save, code) {
+  myId: () => playerId,
+  online: () => lobby.connected,
+  games: (char) => seeker.list(char),
+  // Joining: ask the host of `entry` (an invite or a public game) to let
+  // character `save` in.
+  ask(save, entry) {
     guest?.leave();
-    guest = new Guest(save.name, {
+    guest = new Guest(lobby, save.name, {
       welcome() {
         current = null; // nothing is saved while you're a guest
         player.respawn();
@@ -158,22 +174,14 @@ const menu = new Menu(canvas, {
       },
       world: guestWorld,
     });
-    return guest.answer(code);
+    guest.ask(entry);
   },
   cancelJoin() { guest?.leave(); guest = null; },
   isGuest,
   guests: () => host?.players ?? [],
-  makeInvite() {
-    host ??= new Host({
-      request(g) {
-        if (!menu.active) freeze();
-        menu.ask(g);
-      },
-      change() {},
-    });
-    return host.makeInvite();
-  },
-  takeReply: (code) => host.takeReply(code),
+  isPublic: () => !!host?.public,
+  setPublic: (on) => host?.setPublic(on),
+  invite: (id, char) => host?.invite(id, char),
   accept: (g) => host.accept(g),
   decline: (g) => host.decline(g),
   kick: (g) => host.kick(g),
@@ -402,6 +410,7 @@ function frame(now) {
     hud.update(dt, player);
   }
   // Send poses (also while paused, so others see you standing there).
+  host?.update(dt);
   netTimer += dt;
   if (netTimer >= NET_RATE) {
     netTimer = 0;
