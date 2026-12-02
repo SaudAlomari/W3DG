@@ -4,8 +4,9 @@
 //
 //   Left side
 //     Stick         touch anywhere in the left half and drag: move. The stick
-//                   comes to where your thumb lands. Push it all the way
-//                   out to go full speed.
+//                   comes to where your thumb lands. Any push past a small
+//                   dead zone goes full speed (like WASD), in the
+//                   direction you push.
 //     ❚❚ (top left) pause / menu
 //
 //   Right side
@@ -23,11 +24,12 @@
 //     RUN           on / off (goes off when you let go of the stick)
 //     weapon name   next weapon
 //     VIEW          cycle views (same as V)
-//   While ATTACK is held (or waiting for the re-press) with a rapid weapon,
-//   BLOCK, RUN, weapon and VIEW are hidden and do nothing.
+//   While ATTACK is held with the bow or glove (or waiting for the glove's
+//   re-press), BLOCK, RUN, weapon and VIEW are hidden and do nothing.
 //
 // Pause menu > SETTINGS can turn them on or off on any device and move the
 // right-hand buttons in from the right and bottom edges (settings.js).
+// Switched off, touching the screen in game shows just ❚❚ for 3 seconds.
 //
 // Only shown on touch screens (and only in game, not over the menus, which
 // you just tap). Everything turns into the same calls the mouse and the
@@ -37,6 +39,7 @@ const LOOK = 0.0065;       // radians per CSS pixel dragged on the look area
 const AIM_LOOK = 0.0045;   // finer while dragging the attack button to aim
 const MAX_PITCH = 1.45;    // same as the mouse limit in player.js
 const DEAD = 0.12;         // stick dead zone, as a share of its reach
+const PAUSE_SHOWS = 3000; // ms the lone ❚❚ stays after a touch, with the controls switched off
 const PARK = 150;          // ms a let-go ATTACK waits where it was dropped (rapid fire's re-press window, 0.15 s)
 
 import { settings } from './settings.js';
@@ -57,6 +60,12 @@ export class Touch {
     this.enabled = touchFirst();
     this.shown = false;
     this.run = false;
+
+    this.inGame = false;
+    this.pauseUntil = 0; // controls off: ❚❚ alone shows until then (ms)
+    stage.addEventListener('touchstart', () => {
+      if (this.inGame && !this.wanted) this.pauseUntil = performance.now() + PAUSE_SHOWS;
+    }, { capture: true, passive: true });
 
     const root = this.root = el('div', 'touch', stage);
     root.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -163,7 +172,12 @@ export class Touch {
   // SETTINGS page, so you can see where the buttons go).
   update(show, preview = false) {
     const p = this.player;
-    show = show && this.wanted;
+    this.inGame = show;
+    // Touch controls switched off: a touch on the screen still brings up
+    // the ❚❚ pause button on its own for a few seconds, so you can get to
+    // the menu (and SETTINGS) without a keyboard.
+    const pauseOnly = show && !this.wanted && performance.now() < this.pauseUntil;
+    show = show && (this.wanted || pauseOnly);
     preview = preview && this.wanted && !show;
     if (show !== this.shown) {
       this.shown = show;
@@ -171,6 +185,7 @@ export class Touch {
     }
     this.root.classList.toggle('on', show || preview);
     this.root.classList.toggle('preview', preview);
+    this.root.classList.toggle('pause-only', pauseOnly);
     const m = `${settings.right}px ${settings.bottom}px`;
     if (this.margins !== m) {
       this.margins = m;
@@ -182,9 +197,10 @@ export class Touch {
     const aiming = !!this.aim && p.weapon.type !== 'melee';
     this.cancel.classList.toggle('on', aiming);
     if (!aiming) this.cancel.classList.remove('hot');
-    // Holding (or just dropped) ATTACK with a rapid weapon: only ATTACK
-    // and the ✕ stay on the right, the other buttons go away.
-    this.root.classList.toggle('aim-only', (!!this.aim || this.waiting) && p.weapon.type === 'rapid');
+    // Aiming (ATTACK held, or just dropped and waiting for the glove's
+    // re-press) with a bow or glove: only ATTACK and the ✕ stay on the
+    // right, the other buttons go away.
+    this.root.classList.toggle('aim-only', (!!this.aim || this.waiting) && p.weapon.type !== 'melee');
     this.runBtn.classList.toggle('lit', this.run);
     p.touchRun = this.run;
     this.block.classList.toggle('lit', p.blocking);
@@ -264,7 +280,9 @@ export class Touch {
     if (m > 1) { dx /= m; dy /= m; }
     this.knob.style.transform = `translate(${dx * reach}px, ${dy * reach}px)`;
     if (m < DEAD) { this.player.touchMove = null; return; }
-    const k = Math.min(1, (Math.min(m, 1) - DEAD) / (1 - DEAD)) / Math.min(m, 1);
+    // Past the dead zone it's always full speed, like WASD: only the
+    // direction comes from the thumb.
+    const k = 1 / Math.min(m, 1);
     this.player.touchMove = { fwd: -dy * k, side: dx * k };
   }
 

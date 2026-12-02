@@ -114,6 +114,7 @@
     /* Behind the SETTINGS page: seen, not touched (taps go to the menu). */
     #stage .touch.preview, #stage .touch.preview * { pointer-events: none; }
     #stage .touch.preview { opacity: 0.85; }
+    .touch.pause-only > :not(.tpause) { display: none; }
     .touch.aim-only .tblock, .touch.aim-only .trun, .touch.aim-only .tweapon, .touch.aim-only .tview { display: none; }
     .touch .tzone { position: absolute; top: 0; bottom: 0; width: 50%; touch-action: none; }
     .touch .tmove { left: 0; }
