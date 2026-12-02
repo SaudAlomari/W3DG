@@ -9,8 +9,11 @@
 //   join         page 3: invites for this character, and public games
 //   waiting      joining: asked, waiting for the host / connecting
 //   delete       "are you sure?"
-//   pause        in game: RESUME, MULTIPLAYER, SAVE GAME, QUIT TO TITLE
-//                (joined to someone else's game: RESUME, LEAVE GAME)
+//   pause        in game: RESUME, MULTIPLAYER, SETTINGS, SAVE GAME, QUIT TO TITLE
+//                (joined to someone else's game: RESUME, SETTINGS, LEAVE GAME)
+//   settings     show touch controls, where the right-hand touch buttons sit
+//                (see settings.js; the touch controls show behind it while
+//                it's open, so you can see the change)
 //   multi        hosting: GO PUBLIC, INVITE A CHARACTER, PLAYERS
 //   invite       hosting: type "playerid/character" to invite
 //   request      hosting: "SOMEONE WANTS TO JOIN" - ACCEPT / DECLINE
@@ -25,6 +28,7 @@
 import { text, textWidth, rgb, hasGlyph } from './font.js';
 import { parseInvite } from './net.js';
 import { OPTIONS, defaultAppearance, randomAppearance, optionName } from './appearance.js';
+import { settings, set as setSetting, DEFAULTS, MARGIN_MAX, MARGIN_STEP } from './settings.js';
 import { listSaves, createSave, deleteSave, MAX_SAVES, NAME_MAX, ago, playTimeText } from './saves.js';
 
 const W = 320, H = 240;
@@ -155,6 +159,7 @@ export class Menu {
         if (this.hooks.isGuest()) {
           list([
             { label: 'RESUME', act: () => this.hooks.resume() },
+            { label: 'SETTINGS', act: () => this.open('settings') },
             { label: 'LEAVE GAME', act: () => this.hooks.leave() },
           ], 100);
           break;
@@ -162,6 +167,7 @@ export class Menu {
         list([
           { label: 'RESUME', act: () => this.hooks.resume() },
           { label: 'MULTIPLAYER', act: () => this.open('multi') },
+          { label: 'SETTINGS', act: () => this.open('settings') },
           { label: 'SAVE GAME', act: () => this.say(this.hooks.saveGame() ? 'SAVED' : 'COULD NOT SAVE (BROWSER STORAGE BLOCKED?)') },
           { label: 'QUIT TO TITLE', act: () => this.hooks.quit() },
         ], 96);
@@ -174,6 +180,22 @@ export class Menu {
           { label: `PLAYERS (${n})`, disabled: !n, act: () => this.open('players') },
           { label: 'BACK', act: () => this.back() },
         ], 96);
+        break;
+      }
+      case 'settings': {
+        // Rows with values: LEFT / RIGHT (or tapping the left or right part)
+        // changes them; A / Enter / a tap steps forward.
+        const touch = this.hooks.touchShown();
+        const toggle = () => setSetting({ touch: !touch });
+        const margin = (key) => (d) => setSetting({ [key]: (settings[key] + d * MARGIN_STEP + MARGIN_MAX + MARGIN_STEP) % (MARGIN_MAX + MARGIN_STEP) });
+        const right = margin('right'), bottom = margin('bottom');
+        list([
+          { label: 'SHOW TOUCH CONTROLS', check: touch, change: toggle, act: toggle },
+          { label: 'BUTTONS FROM RIGHT', detail: `< ${settings.right} >`, change: right, act: () => right(1) },
+          { label: 'BUTTONS FROM BOTTOM', detail: `< ${settings.bottom} >`, change: bottom, act: () => bottom(1) },
+          { label: 'RESET', act: () => setSetting({ ...DEFAULTS }) },
+          { label: 'BACK', act: () => this.back() },
+        ], 70, 220, 13);
         break;
       }
       case 'request':
@@ -242,7 +264,7 @@ export class Menu {
       case 'join': case 'delete': this.open('character'); break;
       case 'waiting': this.hooks.cancelJoin(); this.open('join'); break;
       case 'pause': this.hooks.resume(); break;
-      case 'multi': this.open('pause'); break;
+      case 'multi': case 'settings': this.open('pause'); break;
       case 'invite': case 'players': this.open('multi'); break;
       case 'request': break; // answer it
       case 'notice': this.hooks.toTitle(); break;
@@ -483,6 +505,10 @@ export class Menu {
       case 'pause':
         text(renderer, 'PAUSED', W / 2, 54, 3, C.hi, { align: 'center' });
         break;
+      case 'settings':
+        text(renderer, 'SETTINGS', W / 2, 36, 2, C.hi, { align: 'center' });
+        head('MARGINS ARE SCREEN PIXELS', 56);
+        break;
       case 'multi':
         text(renderer, 'MULTIPLAYER', W / 2, 36, 2, C.hi, { align: 'center' });
         head(this.hooks.isPublic() ? 'YOUR GAME IS PUBLIC' : 'YOUR GAME IS PRIVATE', 60);
@@ -560,7 +586,13 @@ export class Menu {
     }
     rect(renderer, it.x, it.y, it.w, it.h, sel ? C.selFill : C.box, sel ? C.selEdge : C.boxEdge);
     const ty = it.y + Math.floor((it.h - 7) / 2);
-    if (it.detail != null) {
+    if (it.check != null) {
+      // A checkbox: a small box on the right, ticked with an X.
+      text(renderer, it.label, it.x + 8, ty, 1, col);
+      const bx = it.x + it.w - 16, by = it.y + Math.floor((it.h - 9) / 2);
+      rect(renderer, bx, by, 9, 9, C.box, sel ? C.hi : C.text);
+      if (it.check) text(renderer, 'X', bx + 2, by + 1, 1, C.hi);
+    } else if (it.detail != null) {
       text(renderer, it.label, it.x + 8, ty, 1, col);
       text(renderer, it.detail, it.x + it.w - 7, ty, 1, sel ? C.text : C.dim, { align: 'right' });
     } else {
@@ -571,7 +603,7 @@ export class Menu {
 
   hint() {
     if (this.typing) return 'TYPE, OR PICK LETTERS - ENTER/START: OK  ESC/B: BACK';
-    if (this.page === 'look') return 'ARROWS/D-PAD: CHOOSE, CHANGE  A: PICK  B: BACK';
+    if (this.page === 'look' || this.page === 'settings') return 'ARROWS/D-PAD: CHOOSE, CHANGE  A: PICK  B: BACK';
     if (this.page === 'request') return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK';
     if (this.page === 'characters') return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK';
     return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK  ESC/B: BACK';

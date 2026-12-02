@@ -23,6 +23,11 @@
 //     RUN           on / off (goes off when you let go of the stick)
 //     weapon name   next weapon
 //     VIEW          cycle views (same as V)
+//   While ATTACK is held (or waiting for the re-press) with a rapid weapon,
+//   BLOCK, RUN, weapon and VIEW are hidden and do nothing.
+//
+// Pause menu > SETTINGS can turn them on or off on any device and move the
+// right-hand buttons in from the right and bottom edges (settings.js).
 //
 // Only shown on touch screens (and only in game, not over the menus, which
 // you just tap). Everything turns into the same calls the mouse and the
@@ -34,7 +39,7 @@ const MAX_PITCH = 1.45;    // same as the mouse limit in player.js
 const DEAD = 0.12;         // stick dead zone, as a share of its reach
 const PARK = 150;          // ms a let-go ATTACK waits where it was dropped (rapid fire's re-press window, 0.15 s)
 
-const RIGHT_IN = 0.35;     // units the right-hand buttons sit in from the corner
+import { settings } from './settings.js';
 
 const SHORT = { sword: 'SWORD', bow: 'BOW', flameGlove: 'FLAME', fists: 'FISTS' };
 
@@ -80,6 +85,7 @@ export class Touch {
     this.aim = null;     // { x0, y0, x, y } the finger on ATTACK: where the button's home is under it, where it is
     this.offset = [0, 0]; // how far ATTACK has been dragged from home (px)
     this.parked = 0;     // timer that sends a dropped ATTACK home
+    this.waiting = false; // a dropped ATTACK is waiting for the rapid-fire re-press
 
     // Left half: the stick.
     this.finger(this.moveZone, {
@@ -112,6 +118,7 @@ export class Touch {
         if (this.aim) return false;
         // Pressed again while it waits where it was dropped: carry on from there.
         clearTimeout(this.parked);
+        this.waiting = false;
         const [ox, oy] = this.offset;
         this.aim = { x0: t.clientX - ox, y0: t.clientY - oy, x: t.clientX, y: t.clientY };
         this.attack.classList.add('held');
@@ -145,21 +152,39 @@ export class Touch {
     }, true);
   }
 
+  // Wanted on this screen: the SETTINGS checkbox, or if that was never
+  // touched, whether this is a touch screen.
+  get wanted() {
+    return settings.touch ?? this.enabled;
+  }
+
   // Each frame from main.js: `show` is false while a menu is up or on the
-  // title screen.
-  update(show) {
+  // title screen. `preview` shows them without working (behind the
+  // SETTINGS page, so you can see where the buttons go).
+  update(show, preview = false) {
     const p = this.player;
-    show = show && this.enabled;
+    show = show && this.wanted;
+    preview = preview && this.wanted && !show;
     if (show !== this.shown) {
       this.shown = show;
-      this.root.classList.toggle('on', show);
       if (!show) this.releaseAll();
+    }
+    this.root.classList.toggle('on', show || preview);
+    this.root.classList.toggle('preview', preview);
+    const m = `${settings.right}px ${settings.bottom}px`;
+    if (this.margins !== m) {
+      this.margins = m;
+      this.root.style.setProperty('--mr', `${settings.right}px`);
+      this.root.style.setProperty('--mb', `${settings.bottom}px`);
     }
     if (!show) return;
     // The ✕ only means something while a bow or glove is up.
     const aiming = !!this.aim && p.weapon.type !== 'melee';
     this.cancel.classList.toggle('on', aiming);
     if (!aiming) this.cancel.classList.remove('hot');
+    // Holding (or just dropped) ATTACK with a rapid weapon: only ATTACK
+    // and the ✕ stay on the right, the other buttons go away.
+    this.root.classList.toggle('aim-only', (!!this.aim || this.waiting) && p.weapon.type === 'rapid');
     this.runBtn.classList.toggle('lit', this.run);
     p.touchRun = this.run;
     this.block.classList.toggle('lit', p.blocking);
@@ -262,7 +287,8 @@ export class Touch {
     // it was dropped for that long, so the second press lands on it.
     // Otherwise (and after that) it goes straight home.
     clearTimeout(this.parked);
-    if (!cancel && p.weapon.type === 'rapid' && this.shown) this.parked = setTimeout(() => this.shift(0, 0), PARK);
+    this.waiting = !cancel && p.weapon.type === 'rapid' && this.shown;
+    if (this.waiting) this.parked = setTimeout(() => { this.waiting = false; this.shift(0, 0); }, PARK);
     else this.shift(0, 0);
     if (cancel) {
       p.control.cancel(p);
@@ -294,6 +320,7 @@ export class Touch {
   releaseAll() {
     for (const forget of this.areas) forget();
     clearTimeout(this.parked);
+    this.waiting = false;
     this.shift(0, 0);
     this.player.touchRun = false;
   }
@@ -320,13 +347,11 @@ function place(e, corner, x, y, size) {
     e.style.left = `calc(var(--sl) + var(--u) * ${x - size / 2})`;
     e.style.top = `calc(var(--st) + var(--u) * ${y - size / 2})`;
   } else if (corner === 'top-right') {
-    e.style.right = `calc(var(--sr) + var(--u) * ${x - size / 2})`;
+    e.style.right = `calc(var(--rr) + var(--u) * ${x - size / 2})`;
     e.style.top = `calc(var(--st) + var(--u) * ${y - size / 2})`;
   } else {
-    // The right-hand cluster sits a little in from the corner (easier to
-    // reach than right at the edge): `RIGHT_IN` units left and up.
-    x += RIGHT_IN; y += RIGHT_IN;
-    e.style.right = `calc(var(--sr) + var(--u) * ${x - size / 2})`;
-    e.style.bottom = `calc(var(--sb) + var(--u) * ${y - size / 2})`;
+    // The right-hand cluster: --rr / --rb are the margins from SETTINGS.
+    e.style.right = `calc(var(--rr) + var(--u) * ${x - size / 2})`;
+    e.style.bottom = `calc(var(--rb) + var(--u) * ${y - size / 2})`;
   }
 }

@@ -93,9 +93,12 @@
     #stage .touch {
       --u: clamp(38px, 12.5vmin, 72px);
       --sl: max(10px, env(safe-area-inset-left));
-      --sr: max(10px, env(safe-area-inset-right));
       --st: max(8px, env(safe-area-inset-top));
       --sb: max(10px, env(safe-area-inset-bottom));
+      /* Right-hand buttons: the margins from pause > SETTINGS (--mr, --mb,
+         set by touch.js), measured from inside the phone's safe area. */
+      --rr: calc(env(safe-area-inset-right, 0px) + var(--mr, 25px));
+      --rb: calc(env(safe-area-inset-bottom, 0px) + var(--mb, 25px));
       display: none;
       position: absolute;
       inset: 0;
@@ -108,6 +111,10 @@
       font-family: monospace;
     }
     #stage .touch.on { display: block; }
+    /* Behind the SETTINGS page: seen, not touched (taps go to the menu). */
+    #stage .touch.preview, #stage .touch.preview * { pointer-events: none; }
+    #stage .touch.preview { opacity: 0.85; }
+    .touch.aim-only .tblock, .touch.aim-only .trun, .touch.aim-only .tweapon, .touch.aim-only .tview { display: none; }
     .touch .tzone { position: absolute; top: 0; bottom: 0; width: 50%; touch-action: none; }
     .touch .tmove { left: 0; }
     .touch .tlook { right: 0; }

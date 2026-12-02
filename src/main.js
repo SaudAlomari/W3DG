@@ -189,6 +189,7 @@ const menu = new Menu(canvas, {
   },
   cancelJoin() { guest?.leave(); guest = null; },
   isGuest,
+  touchShown: () => touch.wanted,
   guests: () => host?.players ?? [],
   isPublic: () => !!host?.public,
   setPublic: (on) => host?.setPublic(on),
@@ -278,9 +279,9 @@ function updateHud(fps) {
   hudText.innerHTML =
     Object.entries(toggles).map(([c, n]) => flag(c, n)).join(' ') +
     ` <span class="dim">[V] view ${VIEWS.indexOf(view.mode) + 1}: ${VIEW_NAMES[view.mode]} · [Q] ${player.weapon.name} · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
-    (touch.enabled ? `<br><span class="dim">touch: left thumb move · ❚❚ pause · drag right side to look · ATTACK ${player.weapon.type === 'melee' ? 'swing' : 'hold + drag to aim, let go to ' + (player.weapon.type === 'rapid' ? 'lower (let go and tap again quickly to breathe fire)' : 'shoot') + ', drop on ✕ to cancel'}</span>` : '') +
+    (touch.wanted ? `<br><span class="dim">touch: left thumb move · ❚❚ pause · drag right side to look · ATTACK ${player.weapon.type === 'melee' ? 'swing' : 'hold + drag to aim, let go to ' + (player.weapon.type === 'rapid' ? 'lower (let go and tap again quickly to breathe fire)' : 'shoot') + ', drop on ✕ to cancel'}</span>` : '') +
     (gamepad.connected ? `<br><span class="dim">pad: L-stick move (L3 run) · R-stick look · RT ${player.weapon.type === 'melee' ? 'attack' : 'aim / fire'} · LT block · D-pad ◄► weapon · R3 view · Start pause</span>` : '') +
-    (touch.enabled ? '' : `<br><span class="dim">WASD move · Shift run · mouse look (${look}) · ${player.weapon.hint} · Q / wheel switch weapon</span>`) +
+    (touch.wanted ? '' : `<br><span class="dim">WASD move · Shift run · mouse look (${look}) · ${player.weapon.hint} · Q / wheel switch weapon</span>`) +
     `<br><span class="dim">${pools} · headbands: none = weak, <span style="color:#d6ac2c">gold</span> = defensive, <span style="color:#d0281c">red</span> = hostile${fighting ? ` · <span style="color:#f77">${fighting} after you</span>` : ''}</span>`;
 }
 
@@ -386,7 +387,7 @@ function frame(now) {
   // The menu reads the pad itself while it's up.
   if (!menu.active) gamepad.update(dt, player, padActions, paused);
   else player.padMove = null;
-  touch.update(mode === 'game' && !menu.active);
+  touch.update(mode === 'game' && !menu.active, mode === 'game' && menu.page === 'settings');
   if (mode === 'title') { titleFrame(dt); return; }
   // With others in the world it doesn't stop for a menu (you just stand).
   paused = testPause || (menu.active && !online());
