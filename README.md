@@ -15,6 +15,27 @@ python3 -m http.server
 
 then open http://localhost:8000.
 
+## Title menu and saves
+
+The game opens on a title menu over the courtyard:
+
+1. **Choose your character**: your saved characters (most recent first) and
+   **+ New character**, which asks for a name (type it, or pick letters on
+   the on-screen grid with the mouse, a tap or the gamepad). Up to 8.
+2. **Character**: **Play** (or **Continue** once it has a save), **Join other
+   game**, **Delete character**.
+3. **Join other game**: paste the code the host sent you (Ctrl+V, or the
+   Paste code button). Joining itself arrives in the next update.
+
+In game, **P** (or **Start**) opens the pause menu: Resume, Save game, Quit
+to title. The game also saves on its own every 20 seconds and when the tab
+is hidden or closed. A save holds where you stand and look, your view, the
+weapon in hand and your health, stamina and mana. Saves live in this
+browser's local storage, so they stay on this device and browser.
+
+Menus: arrows or WASD and Enter / Esc, the mouse, or the gamepad (D-pad or
+left stick, A pick, B back, X delete a letter, Start OK).
+
 ## Controls (test scene)
 
 Click the game screen to capture the mouse; press Esc to let it go.
@@ -33,7 +54,7 @@ Click the game screen to capture the mouse; press Esc to let it go.
 | 2              | Toggle affine texture mapping (off = perspective-correct) |
 | 3              | Toggle distance fog                                |
 | 4              | Toggle ordered dither + 15-bit colour              |
-| P              | Pause                                              |
+| P              | Pause menu (resume, save, quit to title)           |
 
 The **Full screen** button under the game fills the screen with it, kept at
 4:3 with black bars. Esc or the ✕ in the corner leaves. On iPhone, where
@@ -55,7 +76,7 @@ page opens so the browser shows the pad to the game.
 | RT               | Same as left click (hold, release and double-press all work the same) |
 | LT               | Same as right click (block / cancel)           |
 | D-pad left/right | Previous / next weapon                         |
-| Start            | Pause                                          |
+| Start            | Pause menu                                     |
 
 ## Weapons
 

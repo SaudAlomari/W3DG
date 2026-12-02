@@ -86,9 +86,11 @@ export class Player {
     this.padRun = false;    // gamepad sprint (L3)
     this.lastWheel = 0;
     this.canvas = canvas;
+    this.frozen = false;    // a menu is showing: no mouse capture, no weapon keys
 
     window.addEventListener('keydown', (e) => {
       this.keys.add(e.code);
+      if (this.frozen) return;
       if (e.code === 'KeyF' && !e.repeat) this.primaryDown();
       if (e.code === 'KeyQ' && !e.repeat) this.switchWeapon(1);
       if (e.code.startsWith('Arrow')) e.preventDefault();
@@ -104,6 +106,7 @@ export class Player {
     });
 
     canvas.addEventListener('click', () => {
+      if (this.frozen) return;
       if (document.pointerLockElement !== canvas) canvas.requestPointerLock?.();
     });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());

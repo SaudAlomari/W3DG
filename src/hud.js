@@ -9,10 +9,9 @@
 //   hurt       the screen edges flash red when you're hit.
 //   death      the picture dims and reddens, with YOU DIED across it.
 
-const W = 320, H = 240;
+import { text, rgb } from './font.js';
 
-// ABGR, as the renderer's framebuffer stores it.
-const rgb = (r, g, b) => (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+const W = 320, H = 240;
 
 // [full, empty] per pool.
 const POOL_COLOR = {
@@ -49,7 +48,7 @@ export class Hud {
     if (player.dead) {
       const k = Math.min(1, player.dead / 1.2);
       this.tint(renderer, [70, 0, 0], k * 0.55, false);
-      if (player.dead > 0.6) text(renderer, 'YOU DIED', W / 2, H / 2 - 14, 3, rgb(210, 30, 24));
+      if (player.dead > 0.6) text(renderer, 'YOU DIED', W / 2, H / 2 - 14, 3, rgb(210, 30, 24), { align: 'center', shadow: rgb(12, 4, 4) });
     }
     this.bars(renderer, player);
   }
@@ -116,37 +115,4 @@ function bar(renderer, x, y, w, h, fill, ghost, on, off, frame) {
 function lighten(c) {
   const r = c & 255, g = (c >> 8) & 255, b = (c >> 16) & 255;
   return rgb(Math.min(255, r + 70), Math.min(255, g + 70), Math.min(255, b + 70));
-}
-
-// --- Pixel font --------------------------------------------------------------
-// Just the letters we need, 5x7, one string per row.
-const GLYPHS = {
-  Y: ['X...X', 'X...X', '.X.X.', '..X..', '..X..', '..X..', '..X..'],
-  O: ['.XXX.', 'X...X', 'X...X', 'X...X', 'X...X', 'X...X', '.XXX.'],
-  U: ['X...X', 'X...X', 'X...X', 'X...X', 'X...X', 'X...X', '.XXX.'],
-  D: ['XXXX.', 'X...X', 'X...X', 'X...X', 'X...X', 'X...X', 'XXXX.'],
-  I: ['XXXXX', '..X..', '..X..', '..X..', '..X..', '..X..', 'XXXXX'],
-  E: ['XXXXX', 'X....', 'X....', 'XXXX.', 'X....', 'X....', 'XXXXX'],
-  ' ': ['.....', '.....', '.....', '.....', '.....', '.....', '.....'],
-};
-
-// Draw `str` centred on (cx, y), each font pixel `scale` screen pixels, with
-// a dark drop shadow.
-function text(renderer, str, cx, y, scale, color) {
-  const c = renderer.color;
-  const width = str.length * 6 * scale - scale;
-  const x0 = Math.round(cx - width / 2);
-  const shadow = rgb(12, 4, 4);
-  for (const [dx, dy, col] of [[scale, scale, shadow], [0, 0, color]]) {
-    [...str].forEach((ch, n) => {
-      const g = GLYPHS[ch] ?? GLYPHS[' '];
-      for (let row = 0; row < 7; row++) for (let i = 0; i < 5; i++) {
-        if (g[row][i] !== 'X') continue;
-        for (let a = 0; a < scale; a++) for (let b = 0; b < scale; b++) {
-          const px = x0 + (n * 6 + i) * scale + b + dx, py = y + row * scale + a + dy;
-          if (px >= 0 && px < W && py >= 0 && py < H) c[py * W + px] = col;
-        }
-      }
-    });
-  }
 }

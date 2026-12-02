@@ -19,6 +19,8 @@ import { meleeStrike, arrowDamage } from './combat.js';
 import { WEAPONS } from './weapons.js';
 import { Hud } from './hud.js';
 import { Gamepad } from './gamepad.js';
+import { Menu } from './menu.js';
+import { storeSave } from './saves.js';
 import './fullscreen.js';
 
 const canvas = document.getElementById('screen');
@@ -56,9 +58,106 @@ const playerCollider = { type: 'circle', x: 0, z: 0, r: 0.35 };
 // (Letters are taken by WASD now.)
 const toggles = { Digit1: 'jitter', Digit2: 'affine', Digit3: 'fog', Digit4: 'dither' };
 const hudText = document.getElementById('hud');
-let paused = false;
+let paused = false;      // a menu is up (or a test froze the world)
+let testPause = false;
+
+// --- Title menu, saves and the pause menu (see menu.js, saves.js) ----------
+//
+// The page opens on the title menu over a slow fly-round of the courtyard.
+// Picking a character puts you where that save left off. In game, P (or
+// Start) brings up the pause menu, from where you can save or quit. The
+// game also saves by itself every AUTOSAVE seconds and when the tab is
+// hidden or closed.
+
+const AUTOSAVE = 20;
+let mode = 'title';      // 'title' | 'game'
+let current = null;      // the save being played
+let sinceSave = 0;       // seconds played since the last save
+
+const menu = new Menu(canvas, {
+  play(save) {
+    current = save;
+    applySave(save);
+    mode = 'game';
+    menu.close();
+    player.frozen = false;
+    capture();
+  },
+  // Joining another player's game arrives in the next update.
+  join() {
+    return 'JOINING ARRIVES IN THE NEXT UPDATE';
+  },
+  resume() {
+    menu.close();
+    player.frozen = false;
+    capture();
+  },
+  saveGame,
+  quit() {
+    saveGame();
+    // Back to a fresh world on the title menu.
+    location.reload();
+  },
+});
+player.frozen = true;
+menu.open('characters');
+
+// Grab the mouse for looking (only works straight after a click or key).
+function capture() {
+  try { canvas.requestPointerLock?.()?.catch?.(() => {}); } catch { /* fine */ }
+}
+
+function openPause() {
+  if (mode !== 'game' || menu.active) return;
+  player.primaryUp(true);
+  player.secondary = false;
+  player.frozen = true;
+  menu.open('pause');
+}
+
+// Put the player where `save` left off (or at the spawn point, fresh).
+function applySave(save) {
+  player.respawn();
+  const st = save.state;
+  if (!st) return;
+  player.x = st.x; player.z = st.z;
+  player.yaw = st.yaw; player.pitch = st.pitch ?? 0;
+  player.heading = player.yaw + Math.PI;
+  for (const k of ['health', 'stamina', 'mana']) if (st[k] > 0) player.stats[k] = Math.min(player.stats.max[k], st[k]);
+  const w = WEAPONS.find((d) => d.id === st.weapon);
+  if (w) player.equip(w);
+  while (VIEWS.includes(st.view) && view.mode !== st.view) view.cycle();
+  player.view = view.mode;
+}
+
+// The player's state for the save. Dead: you'd get up at the spawn point,
+// fresh, so that's what's saved.
+function snapshot() {
+  const p = player, s = p.stats, dead = !p.alive;
+  return {
+    x: dead ? p.spawn.x : p.x, z: dead ? p.spawn.z : p.z,
+    yaw: dead ? p.spawn.yaw : p.yaw, pitch: dead ? 0 : p.pitch,
+    view: view.mode, weapon: p.weapon.id,
+    health: dead ? s.max.health : s.health, stamina: dead ? s.max.stamina : s.stamina, mana: dead ? s.max.mana : s.mana,
+  };
+}
+
+function saveGame() {
+  if (mode !== 'game' || !current) return false;
+  current.state = snapshot();
+  current.playTime = (current.playTime ?? 0) + sinceSave;
+  sinceSave = 0;
+  return storeSave(current);
+}
+
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveGame(); });
+window.addEventListener('pagehide', saveGame);
 
 function updateHud(fps) {
+  if (mode === 'title') {
+    hudText.innerHTML = '<span class="dim">mouse, keyboard or gamepad · saves stay in this browser</span>';
+    return;
+  }
   const s = renderer.settings;
   const flag = (code, name) => `<span class="${s[name] ? 'on' : 'off'}">[${code.slice(-1)}] ${name}</span>`;
   const look = player.locked ? 'Esc frees mouse' : 'click to look';
@@ -75,15 +174,15 @@ function updateHud(fps) {
 
 window.addEventListener('keydown', (e) => {
   if (toggles[e.code]) renderer.settings[toggles[e.code]] = !renderer.settings[toggles[e.code]];
-  else if (e.code === 'KeyP') paused = !paused;
-  else if (e.code === 'KeyV' && !e.repeat) cycleView();
+  else if (e.code === 'KeyP' && !e.repeat) { if (menu.page === 'pause') menu.hooks.resume(); else openPause(); }
+  else if (e.code === 'KeyV' && !e.repeat && !menu.active) cycleView();
 });
 
 function cycleView() {
   view.cycle();
   player.view = view.mode;
 }
-const padActions = { view: cycleView, pause: () => { paused = !paused; } };
+const padActions = { view: cycleView, pause: openPause };
 
 // Loose an arrow from `from` so it comes down on `target`: aimed straight
 // at it with a little loft added so gravity brings it down right there.
@@ -169,8 +268,15 @@ let time = 0, last = performance.now(), frames = 0, fpsTimer = 0, fps = 0;
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  gamepad.update(dt, player, padActions, paused);
+  menu.update(dt);
+  paused = menu.active || testPause;
+  // The menu reads the pad itself while it's up.
+  if (!menu.active) gamepad.update(dt, player, padActions, paused);
+  else player.padMove = null;
+  if (mode === 'title') { titleFrame(dt); return; }
   if (!paused) {
+    sinceSave += dt;
+    if (sinceSave >= AUTOSAVE && player.alive) saveGame();
     time += dt;
     player.update(dt, scene.colliders.concat(npcs.map((n) => n.collider)));
     playerCollider.x = player.x;
@@ -223,10 +329,14 @@ function frame(now) {
   // Fire last: it's added on top of everything else.
   for (const npc of npcs) npc.flames?.draw(renderer);
   player.flames.draw(renderer);
-  hud.draw(renderer, player, npcs);
-  if (control.reticle && player.alive) reticle(control.reticle);
-  renderer.present();
+  if (!menu.active) hud.draw(renderer, player, npcs);
+  if (control.reticle && player.alive && !paused) reticle(control.reticle);
+  menu.draw(renderer);
+  finish(dt);
+}
 
+function finish(dt) {
+  renderer.present();
   frames++;
   fpsTimer += dt;
   if (fpsTimer >= 0.5) { fps = Math.round(frames / fpsTimer); frames = 0; fpsTimer = 0; }
@@ -234,7 +344,24 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
+// Behind the title menu: the camera drifts slowly round the courtyard. The
+// world stands still (nobody walks, nobody fights) until you pick someone.
+function titleFrame(dt) {
+  time += dt;
+  const a = time * 0.06 + 0.6, r = 9.5;
+  const eye = [Math.sin(a) * r, 3.4, Math.cos(a) * r];
+  renderer.lights.length = 0;
+  renderer.setCamera(lookAt(eye, [0, 1.3, 0]), projFor(FOV));
+  renderer.clear();
+  for (const obj of scene.objects) renderer.drawMesh(obj, worldModel);
+  for (const npc of npcs) npc.draw(renderer, eye);
+  const spin = multiply(rotationY(time * 0.9), rotationX(time * 0.6));
+  renderer.drawMesh(scene.floater, multiply(translation(0, 1.9 + Math.sin(time * 1.5) * 0.12, 0), spin));
+  menu.draw(renderer);
+  finish(dt);
+}
+
 requestAnimationFrame(frame);
 
 // Small hook for automated checks: lets a test place the camera directly.
-window.__w3dg = { player, renderer, scene, npcs, view, arrows, hud, WEAPONS, setPaused: (p) => { paused = p; } };
+window.__w3dg = { player, renderer, scene, npcs, view, arrows, hud, WEAPONS, menu, setPaused: (p) => { testPause = p; } };
