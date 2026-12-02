@@ -33,6 +33,13 @@ Roles: every account is a player, except the very first account ever
 registered, which the server makes admin (once; shown as ADMIN next to the
 username). Nobody can ask for admin through the API.
 
+New accounts wait for an admin: they can't log in until approved. Admins
+see **Admin controls** next to Log out: **Users** → **Pending signups**
+(approve or reject) and **Registered users** (ban / freeze, which also logs
+them out everywhere, unfreeze, or delete). The server checks every admin
+action itself, and refuses them on admin accounts, so admins can't lock
+themselves out.
+
 ## Title menu and saves
 
 The game opens on a title menu over the courtyard:

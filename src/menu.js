@@ -5,6 +5,12 @@
 //   offline      the server can't be reached: RETRY
 //   login        email or username + password, LOG IN / CREATE AN ACCOUNT
 //   register     email, username, password, confirm password
+//   admin        admin only: ADMIN CONTROLS > USERS
+//   users        PENDING SIGNUPS, REGISTERED USERS
+//   ulist        one of those lists (8 a page)
+//   uuser        one user: APPROVE / REJECT (pending), FREEZE / UNFREEZE,
+//                DELETE USER (the server refuses these on admins)
+//   udelete      "are you sure?"
 //   entry        typing into one of those boxes with the on-screen grid
 //                (the gamepad's way in; the keyboard types straight into the
 //                focused box, and tapping a box on a phone brings up its
@@ -72,6 +78,7 @@ const FIELDS = {
   rpass2: { label: 'CONFIRM PASSWORD', max: auth.PASSWORD_MAX, secret: true },
 };
 const BOX_CHARS = 37; // characters that fit in a box
+const LIST_PAGE = 8;  // users shown a page
 const CELL_W = 18, CELL_H = 14, GRID_X = (W - GRID[0].length * CELL_W) / 2, GRID_Y = 92;
 
 // Gamepad (standard mapping).
@@ -100,6 +107,9 @@ export class Menu {
     this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '' };
     this.caps = false;     // the grid types capitals into a password
     this.busy = false;     // waiting for the server
+    this.userLists = {};   // admin: { pending: [...], registered: [...] }
+    this.listKind = 'pending';
+    this.listPage = 0;
     this.pointerType = 'mouse';
     canvas.addEventListener('pointerdown', (e) => { this.pointerType = e.pointerType; });
     window.addEventListener('keydown', (e) => this.onKey(e), true);
@@ -182,10 +192,50 @@ export class Menu {
       err = await auth.register(f.email.trim(), f.username, f.rpass);
     }
     this.busy = false;
+    if (err?.pending) {
+      // Made, but an admin has to approve it before it can log in.
+      const name = f.username;
+      this.form = { login: name, password: '', email: '', username: '', rpass: '', rpass2: '' };
+      this.open('login');
+      this.say('ACCOUNT MADE: AN ADMIN MUST APPROVE IT FIRST');
+      return;
+    }
     if (err) return this.say(err);
     this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '' };
     this.open('characters');
     this.say(`WELCOME, ${auth.account.username}`);
+  }
+
+  // --- Admin: users ---------------------------------------------------------
+
+  async loadUsers() {
+    this.loadingUsers = true;
+    const [p, r] = await Promise.all([auth.adminUsers('pending'), auth.adminUsers('registered')]);
+    this.loadingUsers = false;
+    const err = p.error ?? r.error;
+    if (err) { this.say(err); return; }
+    this.userLists = { pending: p.users, registered: r.users };
+  }
+
+  openList(kind) {
+    this.listKind = kind;
+    this.listPage = 0;
+    this.open('ulist');
+  }
+
+  async userAction(action, done) {
+    if (this.busy) return;
+    this.busy = true;
+    this.say('...');
+    const r = await auth.adminAction(action, this.user.username);
+    this.busy = false;
+    if (r.error) { this.say(r.error); return; }
+    if (r.user) this.user = r.user;
+    await this.loadUsers();
+    // Gone from this list (approved, rejected, deleted): back to the list.
+    if (!(this.userLists[this.listKind] ?? []).some((u) => u.username === this.user.username)) this.open('ulist');
+    else this.open('uuser');
+    this.say(done);
   }
 
   async logout() {
@@ -280,6 +330,61 @@ export class Menu {
       case 'offline':
         list([{ label: 'TRY AGAIN', act: () => this.start() }], 130);
         break;
+      case 'admin':
+        list([
+          { label: 'USERS', act: () => { this.open('users'); this.loadUsers(); } },
+          { label: 'BACK', act: () => this.back() },
+        ], 100);
+        break;
+      case 'users': {
+        const n = (k) => (this.userLists[k] ? ` (${this.userLists[k].length})` : '');
+        list([
+          { label: `PENDING SIGNUPS${n('pending')}`, act: () => this.openList('pending') },
+          { label: `REGISTERED USERS${n('registered')}`, act: () => this.openList('registered') },
+          { label: 'BACK', act: () => this.back() },
+        ], 96);
+        break;
+      }
+      case 'ulist': {
+        const all = this.userLists[this.listKind] ?? [];
+        const pages = Math.max(1, Math.ceil(all.length / LIST_PAGE));
+        this.listPage = Math.min(this.listPage, pages - 1);
+        const shown = all.slice(this.listPage * LIST_PAGE, (this.listPage + 1) * LIST_PAGE);
+        list(shown.map((u) => ({
+          label: u.username, detail: u.role === 'admin' ? 'ADMIN' : u.status === 'frozen' ? 'FROZEN' : u.status === 'pending' ? ago(u.created) : '',
+          act: () => { this.user = u; this.open('uuser'); },
+        })), 50, 220, 12, 2);
+        let y = 50 + Math.max(1, shown.length) * 14 + 6;
+        if (pages > 1) {
+          items.push({ x: 50, y, w: 107, h: 13, label: '< PREV', disabled: this.listPage === 0, act: () => { this.listPage--; } });
+          items.push({ x: 163, y, w: 107, h: 13, label: 'NEXT >', disabled: this.listPage >= pages - 1, act: () => { this.listPage++; } });
+          y += 16;
+        }
+        list([{ label: 'BACK', act: () => this.back() }], y, 220, 13);
+        break;
+      }
+      case 'uuser': {
+        const u = this.user, busy = this.busy;
+        const acts = [];
+        if (u.role === 'admin' || u.username === auth.account.username) { /* no actions */ }
+        else if (u.status === 'pending') {
+          acts.push({ label: 'APPROVE', disabled: busy, act: () => this.userAction('approve', `${u.username} CAN NOW LOG IN`) });
+          acts.push({ label: 'REJECT', disabled: busy, act: () => this.userAction('reject', `${u.username}'S SIGNUP WAS REJECTED`) });
+        } else {
+          if (u.status === 'frozen') acts.push({ label: 'UNFREEZE', disabled: busy, act: () => this.userAction('unfreeze', `${u.username} IS UNFROZEN`) });
+          else acts.push({ label: 'BAN / FREEZE', disabled: busy, act: () => this.userAction('freeze', `${u.username} IS FROZEN AND LOGGED OUT`) });
+          acts.push({ label: 'DELETE USER', disabled: busy, act: () => this.open('udelete') });
+        }
+        acts.push({ label: 'BACK', act: () => this.back() });
+        list(acts, 110);
+        break;
+      }
+      case 'udelete':
+        list([
+          { label: 'NO, KEEP', act: () => this.back() },
+          { label: 'YES, DELETE', disabled: this.busy, act: () => this.userAction('delete', `${this.user.username} WAS DELETED`) },
+        ], 120);
+        break;
       case 'entry': {
         AUTH_GRID.forEach((row, r) => [...row].forEach((ch, c) => items.push({
           label: ch, key: true, x: GRID_X + c * CELL_W, y: GRID_Y + r * CELL_H, w: CELL_W - 2, h: CELL_H - 2,
@@ -299,9 +404,12 @@ export class Menu {
           act: () => { this.save = s; this.open('character'); },
         })), 62, 220, 12, 2);
         const full = saves.length >= MAX_SAVES;
-        list([{ label: '+ NEW CHARACTER', disabled: full, act: () => this.open('name') },
-          { label: 'LOG OUT', act: () => this.logout() }],
-          62 + saves.length * 14 + (saves.length ? 6 : 0), 220, 13);
+        const y = 62 + saves.length * 14 + (saves.length ? 6 : 0);
+        list([{ label: '+ NEW CHARACTER', disabled: full, act: () => this.open('name') }], y, 220, 13);
+        // A row of two under it: ADMIN CONTROLS (admins) and LOG OUT.
+        const admin = auth.account.role === 'admin';
+        if (admin) items.push({ x: 50, y: y + 16, w: 107, h: 13, label: 'ADMIN CONTROLS', act: () => this.open('admin') });
+        items.push({ x: admin ? 163 : 50, y: y + 16, w: admin ? 107 : 220, h: 13, label: 'LOG OUT', act: () => this.logout() });
         if (full) this.note = `${MAX_SAVES} CHARACTERS MAX: DELETE ONE TO MAKE ROOM`;
         break;
       }
@@ -426,6 +534,11 @@ export class Menu {
   back() {
     switch (this.page) {
       case 'register': if (!this.busy) this.open('login'); break;
+      case 'admin': this.open('characters'); break;
+      case 'users': this.open('admin'); break;
+      case 'ulist': this.open('users'); break;
+      case 'uuser': this.open('ulist'); break;
+      case 'udelete': this.open('uuser'); break;
       case 'entry': {
         const f = this.entryField;
         this.open(this.entryFrom);
@@ -700,6 +813,35 @@ export class Menu {
       case 'register':
         text(renderer, 'CREATE ACCOUNT', W / 2, 12, 2, C.hi, { align: 'center' });
         head('NO EMAIL CHECK YET - JUST REMEMBER YOUR PASSWORD', 30);
+        break;
+      case 'admin':
+        text(renderer, 'ADMIN CONTROLS', W / 2, 54, 2, C.hi, { align: 'center' });
+        break;
+      case 'users':
+        text(renderer, 'USERS', W / 2, 50, 2, C.hi, { align: 'center' });
+        if (this.loadingUsers) head('LOADING' + '...'.slice(0, 1 + (this.time * 2 % 3 | 0)), 74);
+        break;
+      case 'ulist': {
+        const all = this.userLists[this.listKind] ?? [];
+        text(renderer, this.listKind === 'pending' ? 'PENDING SIGNUPS' : 'REGISTERED USERS', W / 2, 14, 2, C.hi, { align: 'center' });
+        const pages = Math.ceil(all.length / LIST_PAGE);
+        head(pages > 1 ? `PAGE ${this.listPage + 1} OF ${pages}` : `${all.length} USER${all.length === 1 ? '' : 'S'}`, 34);
+        if (!all.length) text(renderer, this.listKind === 'pending' ? 'NOBODY IS WAITING' : 'NO USERS', W / 2, 54, 1, C.dim, { align: 'center' });
+        break;
+      }
+      case 'uuser': {
+        const u = this.user;
+        text(renderer, u.username, W / 2, 30, 2, C.hi, { align: 'center' });
+        text(renderer, u.email, W / 2, 52, 1, C.text, { align: 'center' });
+        const status = u.role === 'admin' ? 'ADMIN' : u.status === 'pending' ? 'WAITING FOR APPROVAL' : u.status === 'frozen' ? 'FROZEN: CAN NOT LOG IN' : 'ACTIVE';
+        head(status, 68);
+        text(renderer, `SIGNED UP ${ago(u.created)}`, W / 2, 82, 1, C.dim, { align: 'center' });
+        if (u.role === 'admin' || u.username === auth.account.username) text(renderer, 'NO ACTIONS FOR ADMIN ACCOUNTS', W / 2, 96, 1, C.dim, { align: 'center' });
+        break;
+      }
+      case 'udelete':
+        text(renderer, `DELETE ${this.user.username}?`, W / 2, 72, 2, C.title, { align: 'center' });
+        head('THEIR ACCOUNT IS GONE FOR GOOD', 96);
         break;
       case 'entry':
         text(renderer, FIELDS[this.entryField].label, W / 2, 14, 2, C.hi, { align: 'center' });
