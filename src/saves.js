@@ -10,6 +10,9 @@
 //     created: 1733150000000,  ms timestamps
 //     played: 1733160000000,   last time it was saved
 //     playTime: 1234,          seconds played in total
+//     look: { skin, hair, ... } what they look like (see appearance.js);
+//                              saves from before customization have none
+//                              and keep the old soldier's kit
 //     state: {                 null until first saved from the game
 //       x, z, yaw, pitch,      where you stand and look
 //       view: 'first',         'first' | 'shoulder' | 'free'
@@ -51,7 +54,7 @@ export function getSave(id) {
   return readAll().find((s) => s.id === id) ?? null;
 }
 
-export function createSave(name) {
+export function createSave(name, look) {
   const now = Date.now();
   const save = {
     v: 1,
@@ -60,6 +63,7 @@ export function createSave(name) {
     created: now,
     played: now,
     playTime: 0,
+    look,
     state: null,
   };
   const list = readAll();

@@ -23,7 +23,9 @@ import { Menu } from './menu.js';
 import { Host, Guest, Seeker } from './net.js';
 import { Lobby, pickTransport, myPlayerId } from './lobby.js';
 import { Puppet, playerPose, npcPose } from './puppet.js';
-import { Character, PLAYER_LOOK } from './character.js';
+import { Character } from './character.js';
+import { lookFor, cleanAppearance, sameAppearance } from './appearance.js';
+import { blobShadow, translationXZ } from './npc.js';
 import { storeSave } from './saves.js';
 import './fullscreen.js';
 
@@ -93,7 +95,6 @@ let sinceSave = 0;       // seconds played since the last save
 // yet, and nobody can hurt a guest.
 
 const NET_RATE = 1 / 15;            // seconds between pose updates
-const GUEST_COLORS = [[96, 34, 30], [46, 70, 40], [80, 70, 30], [58, 44, 82], [90, 90, 96]];
 const playerId = myPlayerId();
 const lobby = new Lobby(playerId, pickTransport(playerId));
 const seeker = new Seeker(lobby);    // invites and public games, for joining
@@ -107,24 +108,31 @@ const isGuest = () => !!guest && guest.state === 'in';
 // The world keeps going behind the pause menu while others are playing in it.
 const online = () => isGuest() || (host?.players.length ?? 0) > 0;
 
-function otherPlayer(id, name) {
+// Another player's puppet, dressed as they made their character (`look`,
+// their appearance; checked, since it came over the network).
+const dress = (a) => { const l = lookFor(a); return new Character(l, l.size); };
+function otherPlayer(id, name, look) {
+  const a = cleanAppearance(look);
   let p = others.get(id);
   if (!p) {
-    const look = { ...PLAYER_LOOK, seed: 11 + id, tabard: GUEST_COLORS[id % GUEST_COLORS.length] };
-    others.set(id, p = new Puppet(new Character(look), look.seed, name));
+    others.set(id, p = new Puppet(dress(a), 11 + id, name));
+    p.appearance = a;
+  } else if (!sameAppearance(p.appearance, a)) {
+    p.setCharacter(dress(a));
+    p.appearance = a;
   }
   return p;
 }
 
 function hostTick() {
-  for (const g of host.players) if (g.pose) otherPlayer(g.num, g.name).set(g.pose);
+  for (const g of host.players) if (g.pose) otherPlayer(g.num, g.name, g.look).set(g.pose);
   for (const id of others.keys()) if (!host.players.some((g) => g.num === id)) others.delete(id);
   if (host.players.length) host.broadcast(playerPose(player), npcs.map(npcPose));
 }
 
 function guestWorld(m) {
   const seen = new Set();
-  for (const pl of m.players ?? []) { seen.add(pl.id); otherPlayer(pl.id, pl.name).set(pl.s); }
+  for (const pl of m.players ?? []) { seen.add(pl.id); otherPlayer(pl.id, pl.name, pl.k).set(pl.s); }
   for (const id of others.keys()) if (!seen.has(id)) others.delete(id);
   (m.npcs ?? []).forEach((pose, i) => npcPuppets[i]?.set(pose));
 }
@@ -140,11 +148,12 @@ function freeze() {
 const menu = new Menu(canvas, {
   play(save) {
     current = save;
+    player.setLook(lookFor(save.look));
     applySave(save);
     mode = 'game';
     menu.close();
     player.frozen = false;
-    host = new Host(lobby, save.name, {
+    host = new Host(lobby, save.name, cleanAppearance(save.look), {
       request(g) {
         if (!menu.active) freeze();
         menu.ask(g);
@@ -160,7 +169,8 @@ const menu = new Menu(canvas, {
   // character `save` in.
   ask(save, entry) {
     guest?.leave();
-    guest = new Guest(lobby, save.name, {
+    player.setLook(lookFor(save.look));
+    guest = new Guest(lobby, save.name, cleanAppearance(save.look), {
       welcome() {
         current = null; // nothing is saved while you're a guest
         player.respawn();
@@ -468,6 +478,7 @@ function finish(dt) {
 // world stands still (nobody walks, nobody fights) until you pick someone.
 function titleFrame(dt) {
   time += dt;
+  if (menu.page === 'look' && menu.look) { previewFrame(dt); return; }
   const a = time * 0.06 + 0.6, r = 9.5;
   const eye = [Math.sin(a) * r, 3.4, Math.cos(a) * r];
   renderer.lights.length = 0;
@@ -477,6 +488,31 @@ function titleFrame(dt) {
   for (const npc of npcs) npc.draw(renderer, eye);
   const spin = multiply(rotationY(time * 0.9), rotationX(time * 0.6));
   renderer.drawMesh(scene.floater, multiply(translation(0, 1.9 + Math.sin(time * 1.5) * 0.12, 0), spin));
+  menu.draw(renderer);
+  finish(dt);
+}
+
+// NEW CHARACTER's look page: the character being made stands in the
+// courtyard by the spawn point, turning slowly from side to side, on the right of the screen
+// (the options are on the left). Rebuilt whenever an option changes.
+const PREVIEW = { x: 0, z: 12.6 };
+let preview = null;      // { appearance, character }
+let previewTurn = 0;
+function previewFrame(dt) {
+  if (!preview || !sameAppearance(preview.appearance, menu.look)) {
+    const a = cleanAppearance(menu.look);
+    preview = { appearance: a, character: dress(a) };
+  }
+  previewTurn += dt * 0.4;
+  const c = preview.character, s = c.scale;
+  const eye = [PREVIEW.x - 0.85, 1.2 * s + 0.05, PREVIEW.z + 2.3];
+  renderer.lights.length = 0;
+  renderer.setCamera(lookAt(eye, [PREVIEW.x - 0.85, 1.0 * s, PREVIEW.z]), projFor(FOV));
+  renderer.clear();
+  for (const obj of scene.objects) renderer.drawMesh(obj, worldModel);
+  renderer.drawMesh(blobShadow(), translationXZ(PREVIEW.x, PREVIEW.z));
+  c.pose({ walk: 0, run: 0, phase: 0, time, headYaw: Math.sin(time * 0.7) * 0.25, headPitch: 0, seed: preview.appearance.seed, attack: -1 });
+  c.draw(renderer, PREVIEW.x, PREVIEW.z, Math.sin(previewTurn) * 2.1, 0);
   menu.draw(renderer);
   finish(dt);
 }
