@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>W3DG dark moods</title>
+<style>
+  body { margin: 0; background: #0d0e10; color: #d8d4c8; font: 15px/1.35 monospace; }
+  .mood { padding: 18px; }
+  h1 { font-size: 20px; margin: 0 0 4px; color: #f0e2b0; } p { margin: 0 0 12px; color: #a8a498; }
+  .row { display: flex; gap: 12px; }
+  canvas { width: 640px; height: 480px; image-rendering: pixelated; display: block; background: #000; }
+  .cap { color: #8c8a82; font-size: 13px; margin-top: 4px; }
+</style>
+</head>
+<body>
+<div id="all"></div>
+<script type="module">
+  import { MOODS, wideShot, lineShot, faceShot } from './moods.js';
+  const all = document.getElementById('all');
+  for (const m of MOODS) {
+    const d = document.createElement('div'); d.className = 'mood'; d.id = 'mood' + m.id;
+    d.innerHTML = `<h1>${m.id}. ${m.name}</h1><p>${m.note}</p><div class="row"></div>`;
+    const row = d.querySelector('.row');
+    for (const [fn, cap] of [[wideShot, 'in play'], [lineShot, 'hero · NPC · creature'], [faceShot, 'creature up close']]) {
+      const w = document.createElement('div');
+      const c = document.createElement('canvas'); c.width = 320; c.height = 240;
+      w.append(c); w.insertAdjacentHTML('beforeend', `<div class="cap">${cap}</div>`);
+      row.append(w);
+      fn(c, m);
+    }
+    all.append(d);
+  }
+  window.done = true;
+</script>
+</body>
+</html>
