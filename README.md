@@ -24,8 +24,9 @@ The game opens on a title menu over the courtyard:
    the on-screen grid with the mouse, a tap or the gamepad). Up to 8.
 2. **Character**: **Play** (or **Continue** once it has a save), **Join other
    game**, **Delete character**.
-3. **Join other game**: paste the code the host sent you (Ctrl+V, or the
-   Paste code button). Joining itself arrives in the next update.
+3. **Join other game**: paste the invite code the host sent you (Ctrl+V,
+   or the Paste code button), press Join, then copy the reply code it
+   makes and send that back to the host.
 
 In game, **P** (or **Start**) opens the pause menu: Resume, Save game, Quit
 to title. The game also saves on its own every 20 seconds and when the tab
@@ -35,6 +36,29 @@ browser's local storage, so they stay on this device and browser.
 
 Menus: arrows or WASD and Enter / Esc, the mouse, or the gamepad (D-pad or
 left stick, A pick, B back, X delete a letter, Start OK).
+
+## Playing together
+
+No server: the two browsers connect directly (WebRTC), and the players
+swap two codes through any chat app to set that up.
+
+1. Host: in game, **P** → **Invite a player** → **Copy invite code**, send it.
+2. Joiner: pick a character → **Join other game** → paste it → **Join** →
+   **Copy reply code**, send it back.
+3. Host: on the invite page, paste the reply (Ctrl+V or **Paste their
+   reply**). The host then gets **Accept / Decline**.
+4. Host: **P** → **Players** lists who's in, with **Kick**.
+
+The joiner walks around in the host's world and everyone sees everyone
+move, swing, aim and block; the NPCs are run by the host. For now hits
+only count in your own world (a joiner can't hurt anyone and can't be
+hurt), and nothing is saved to the joiner's character while joined. The
+world keeps running behind the pause menu while others are in it.
+
+A public STUN server (Google's) is used only so each browser can learn its
+own internet address; no game data goes through it. Some strict networks
+(offices, some mobile carriers) block direct connections; those would need
+a relay server.
 
 ## Controls (test scene)
 

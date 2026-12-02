@@ -89,8 +89,8 @@ export class Player {
     this.frozen = false;    // a menu is showing: no mouse capture, no weapon keys
 
     window.addEventListener('keydown', (e) => {
-      this.keys.add(e.code);
       if (this.frozen) return;
+      this.keys.add(e.code);
       if (e.code === 'KeyF' && !e.repeat) this.primaryDown();
       if (e.code === 'KeyQ' && !e.repeat) this.switchWeapon(1);
       if (e.code.startsWith('Arrow')) e.preventDefault();

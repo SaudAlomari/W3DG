@@ -20,6 +20,9 @@ import { WEAPONS } from './weapons.js';
 import { Hud } from './hud.js';
 import { Gamepad } from './gamepad.js';
 import { Menu } from './menu.js';
+import { Host, Guest } from './net.js';
+import { Puppet, playerPose, npcPose } from './puppet.js';
+import { Character, PLAYER_LOOK } from './character.js';
 import { storeSave } from './saves.js';
 import './fullscreen.js';
 
@@ -74,6 +77,61 @@ let mode = 'title';      // 'title' | 'game'
 let current = null;      // the save being played
 let sinceSave = 0;       // seconds played since the last save
 
+// --- Playing together (see net.js, puppet.js) -------------------------------
+//
+// Hosting: your world runs here as usual; each guest who joins appears as
+// a puppet driven by the poses their browser sends, and ~15 times a second
+// everyone gets everyone else's pose plus the NPCs'.
+// Joined (a guest): you walk around in the host's world. The NPCs here
+// stand still and are puppets of the host's; nothing is saved to your
+// character while you're a guest (your own world stays where you left it).
+//
+// For now players see each other move, swing, aim and so on, but hits only
+// count in your own world: a guest can't hurt the host's NPCs (or anyone)
+// yet, and nobody can hurt a guest.
+
+const NET_RATE = 1 / 15;            // seconds between pose updates
+const GUEST_COLORS = [[96, 34, 30], [46, 70, 40], [80, 70, 30], [58, 44, 82], [90, 90, 96]];
+let host = null;                     // a Host, once you've invited someone
+let guest = null;                    // a Guest, while joining / joined
+let netTimer = 0;
+const others = new Map();           // id -> Puppet: the other players
+const npcPuppets = npcs.map((n) => new Puppet(n.character, n.seed));
+const otherColliders = () => [...others.values()].filter((p) => p.visible && !p.pose.fa).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.35 }));
+const isGuest = () => !!guest && guest.state === 'in';
+// The world keeps going behind the pause menu while others are playing in it.
+const online = () => isGuest() || (host?.players.length ?? 0) > 0;
+
+function otherPlayer(id, name) {
+  let p = others.get(id);
+  if (!p) {
+    const look = { ...PLAYER_LOOK, seed: 11 + id, tabard: GUEST_COLORS[id % GUEST_COLORS.length] };
+    others.set(id, p = new Puppet(new Character(look), look.seed, name));
+  }
+  return p;
+}
+
+function hostTick() {
+  for (const g of host.guests) if (g.state === 'in' && g.pose) otherPlayer(g.id, g.name).set(g.pose);
+  for (const id of others.keys()) if (!host.players.some((g) => g.id === id)) others.delete(id);
+  host.broadcast({ name: current?.name ?? 'HOST', pose: playerPose(player) }, npcs.map(npcPose));
+}
+
+function guestWorld(m) {
+  const seen = new Set();
+  for (const pl of m.players ?? []) { seen.add(pl.id); otherPlayer(pl.id, pl.name).set(pl.s); }
+  for (const id of others.keys()) if (!seen.has(id)) others.delete(id);
+  (m.npcs ?? []).forEach((pose, i) => npcPuppets[i]?.set(pose));
+}
+
+function freeze() {
+  player.primaryUp(true);
+  player.secondary = false;
+  player.keys.clear();
+  player.padMove = null;
+  player.frozen = true;
+}
+
 const menu = new Menu(canvas, {
   play(save) {
     current = save;
@@ -83,22 +141,58 @@ const menu = new Menu(canvas, {
     player.frozen = false;
     capture();
   },
-  // Joining another player's game arrives in the next update.
-  join() {
-    return 'JOINING ARRIVES IN THE NEXT UPDATE';
+  // Joining: the host's invite code was pasted. Resolves to the reply code.
+  join(save, code) {
+    guest?.leave();
+    guest = new Guest(save.name, {
+      welcome() {
+        current = null; // nothing is saved while you're a guest
+        player.respawn();
+        mode = 'game';
+        menu.close();
+        player.frozen = false;
+      },
+      end(why) {
+        freeze();
+        menu.notice(mode === 'game' ? 'DISCONNECTED' : "COULDN'T JOIN", why);
+      },
+      world: guestWorld,
+    });
+    return guest.answer(code);
   },
+  cancelJoin() { guest?.leave(); guest = null; },
+  isGuest,
+  guests: () => host?.players ?? [],
+  makeInvite() {
+    host ??= new Host({
+      request(g) {
+        if (!menu.active) freeze();
+        menu.ask(g);
+      },
+      change() {},
+    });
+    return host.makeInvite();
+  },
+  takeReply: (code) => host.takeReply(code),
+  accept: (g) => host.accept(g),
+  decline: (g) => host.decline(g),
+  kick: (g) => host.kick(g),
   resume() {
     menu.close();
     player.frozen = false;
     capture();
   },
   saveGame,
+  leave() { guest?.leave(); location.reload(); },
+  toTitle() { guest?.leave(); location.reload(); },
   quit() {
     saveGame();
+    host?.closeAll();
     // Back to a fresh world on the title menu.
     location.reload();
   },
 });
+window.addEventListener('pagehide', () => { host?.closeAll(); guest?.leave(); });
 player.frozen = true;
 menu.open('characters');
 
@@ -109,9 +203,7 @@ function capture() {
 
 function openPause() {
   if (mode !== 'game' || menu.active) return;
-  player.primaryUp(true);
-  player.secondary = false;
-  player.frozen = true;
+  freeze();
   menu.open('pause');
 }
 
@@ -201,7 +293,7 @@ function loose(shooter, power, from, target, f) {
 // The player's arrow flies towards whatever is under the middle of the
 // screen (so the reticle is honest at any range).
 function playerLoose(power, eye, f) {
-  const dist = rayDistance(eye, f, scene, npcs, view.distance + 0.3);
+  const dist = rayDistance(eye, f, scene, isGuest() ? [] : npcs, view.distance + 0.3);
   loose(player, power, player.nock ?? player.eye(), [eye[0] + f[0] * dist, eye[1] + f[1] * dist, eye[2] + f[2] * dist], f);
 }
 
@@ -220,12 +312,12 @@ function npcLoose(npc, power) {
 // camera: the thing under the reticle, or that far along the aim.
 function aimPoint(eye, f, reach) {
   const start = view.distance + 0.3;
-  const dist = rayDistance(eye, f, scene, npcs, start, start + reach);
+  const dist = rayDistance(eye, f, scene, isGuest() ? [] : npcs, start, start + reach);
   return [eye[0] + f[0] * dist, eye[1] + f[1] * dist, eye[2] + f[2] * dist];
 }
 
 // Breathe fire this frame: from the glove towards what the reticle is over.
-function breathe(dt, eye, f) {
+function breathe(dt, eye, f, targets) {
   const w = player.weapon;
   const from = player.muzzle ?? player.eye();
   const target = aimPoint(eye, f, w.range);
@@ -234,7 +326,7 @@ function breathe(dt, eye, f) {
   d = [d[0] / len, d[1] / len, d[2] / len];
   // Something right in your face: just go straight along the aim.
   if (len < 0.5 || d[0] * f[0] + d[1] * f[1] + d[2] * f[2] < 0.3) d = f;
-  player.flames.fire(from, d, w.range, dt, scene, bodies, player, w.damage * player.power);
+  player.flames.fire(from, d, w.range, dt, scene, targets, player, w.damage * player.power);
 }
 
 // An NPC breathes fire at its foe.
@@ -274,20 +366,29 @@ function frame(now) {
   if (!menu.active) gamepad.update(dt, player, padActions, paused);
   else player.padMove = null;
   if (mode === 'title') { titleFrame(dt); return; }
+  // With others in the world it doesn't stop for a menu (you just stand).
+  paused = testPause || (menu.active && !online());
+  const asGuest = isGuest();
+  // A guest's hits land on nothing for now (see above).
+  const targets = asGuest ? [player] : bodies;
   if (!paused) {
     sinceSave += dt;
     if (sinceSave >= AUTOSAVE && player.alive) saveGame();
     time += dt;
-    player.update(dt, scene.colliders.concat(npcs.map((n) => n.collider)));
+    for (const p of others.values()) p.update(dt);
+    if (asGuest) for (const p of npcPuppets) p.update(dt);
+    const otherCol = otherColliders();
+    const npcCol = asGuest ? npcPuppets.filter((p) => p.visible && !p.pose.dead).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.3 })) : npcs.map((n) => n.collider);
+    player.update(dt, scene.colliders.concat(npcCol, otherCol));
     playerCollider.x = player.x;
     playerCollider.z = player.z;
     playerCollider.r = player.alive ? 0.35 : 0;
-    const dynamic = [playerCollider, ...npcs.map((n) => n.collider)];
-    for (const npc of npcs) npc.update(dt, scene.colliders, dynamic, player);
+    const dynamic = [playerCollider, ...npcs.map((n) => n.collider), ...otherCol];
+    if (!asGuest) for (const npc of npcs) npc.update(dt, scene.colliders, dynamic, player);
     // Swings that connect this frame (anyone in a wedge in front, in reach).
-    for (const b of bodies) if (b.alive && b.control.struck) meleeStrike(b, bodies);
+    for (const b of targets) if (b.alive && b.control.struck) meleeStrike(b, targets);
     // NPC arrows and fire.
-    for (const npc of npcs) {
+    if (!asGuest) for (const npc of npcs) {
       const c = npc.control;
       if (c.shot && npc.alive && npc.aimTarget) npcLoose(npc, c.shot.power);
       c.shot = null;
@@ -297,8 +398,15 @@ function frame(now) {
       npc.flames.update(dt, scene, bodies, firing);
     }
     for (const npc of npcs) if (npc.vanished) { arrows.drop(npc.character); npc.vanished = false; }
-    arrows.update(dt, scene, bodies);
+    arrows.update(dt, scene, targets);
     hud.update(dt, player);
+  }
+  // Send poses (also while paused, so others see you standing there).
+  netTimer += dt;
+  if (netTimer >= NET_RATE) {
+    netTimer = 0;
+    if (host) hostTick();
+    if (asGuest) guest.sendPose(playerPose(player));
   }
 
   // Aiming the bow from the free view borrows the shoulder view.
@@ -311,8 +419,8 @@ function frame(now) {
   control.shot = null;
   // Fire only once the arm is up, so it doesn't come out of a lowered hand.
   const firing = !paused && control.firing && control.aimAmt > 0.6;
-  if (firing) breathe(dt, eye, f);
-  if (!paused) player.flames.update(dt, scene, bodies, firing);
+  if (firing) breathe(dt, eye, f, targets);
+  if (!paused) player.flames.update(dt, scene, targets, firing);
   renderer.lights.length = 0;
   player.flames.lights(renderer.lights);
   for (const npc of npcs) npc.flames?.lights(renderer.lights);
@@ -322,14 +430,17 @@ function frame(now) {
   renderer.clear();
   for (const obj of scene.objects) renderer.drawMesh(obj, worldModel);
   const spin = multiply(rotationY(time * 0.9), rotationX(time * 0.6));
-  for (const npc of npcs) npc.draw(renderer, eye);
+  if (asGuest) for (const p of npcPuppets) p.draw(renderer, eye);
+  else for (const npc of npcs) npc.draw(renderer, eye);
+  for (const p of others.values()) p.draw(renderer, eye);
   player.draw(renderer, cam.firstPerson, cam.hideHead, eye);
   arrows.draw(renderer);
   renderer.drawMesh(scene.floater, multiply(translation(0, 1.9 + Math.sin(time * 1.5) * 0.12, 0), spin));
   // Fire last: it's added on top of everything else.
   for (const npc of npcs) npc.flames?.draw(renderer);
   player.flames.draw(renderer);
-  if (!menu.active) hud.draw(renderer, player, npcs);
+  for (const p of others.values()) p.label(renderer);
+  if (!menu.active) hud.draw(renderer, player, asGuest ? [] : npcs);
   if (control.reticle && player.alive && !paused) reticle(control.reticle);
   menu.draw(renderer);
   finish(dt);
@@ -364,4 +475,4 @@ function titleFrame(dt) {
 requestAnimationFrame(frame);
 
 // Small hook for automated checks: lets a test place the camera directly.
-window.__w3dg = { player, renderer, scene, npcs, view, arrows, hud, WEAPONS, menu, setPaused: (p) => { testPause = p; } };
+window.__w3dg = { player, renderer, scene, npcs, view, arrows, hud, WEAPONS, menu, others, setPaused: (p) => { testPause = p; } };

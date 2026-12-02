@@ -5,8 +5,14 @@
 //   name         typing a new character's name
 //   character    page 2: PLAY / CONTINUE, JOIN OTHER GAME, DELETE
 //   join         page 3: pasting the code another player gives you
+//   reply        joining: the reply code to send back to the host
 //   delete       "are you sure?"
-//   pause        in game: RESUME, SAVE GAME, QUIT TO TITLE
+//   pause        in game: RESUME, INVITE A PLAYER, PLAYERS, SAVE, QUIT
+//                (joined to someone else's game: RESUME, LEAVE GAME)
+//   invite       hosting: your invite code out, their reply code in
+//   request      hosting: "SOMEONE WANTS TO JOIN" - ACCEPT / DECLINE
+//   players      hosting: who's in your game, with KICK
+//   notice       a message and OK (kicked, declined, connection lost)
 //
 // Works the same with the mouse (point and click, or tap on a phone), the
 // keyboard (arrows / WASD, Enter, Esc) and a gamepad (D-pad or left stick,
@@ -15,6 +21,7 @@
 // connection details, since there's no server), so they're pasted, not typed.
 
 import { text, textWidth, rgb, hasGlyph } from './font.js';
+import { copyText } from './net.js';
 import { listSaves, createSave, deleteSave, MAX_SAVES, NAME_MAX, ago, playTimeText } from './saves.js';
 
 const W = 320, H = 240;
@@ -61,7 +68,7 @@ export class Menu {
 
     window.addEventListener('keydown', (e) => this.onKey(e), true);
     document.addEventListener('paste', (e) => {
-      if (this.active && this.page === 'join') { e.preventDefault(); this.pasted(e.clipboardData?.getData('text')); }
+      if (this.active && (this.page === 'join' || this.page === 'invite')) { e.preventDefault(); this.pasted(e.clipboardData?.getData('text')); }
     });
     canvas.addEventListener('mousemove', (e) => {
       if (!this.active || document.pointerLockElement) return;
@@ -83,6 +90,7 @@ export class Menu {
     if (page !== this.page) this.note = '';
     this.page = page;
     if (page === 'name' || page === 'join') this.field = '';
+    if (page === 'invite') this.startInvite();
     this.build();
     if (!keepFocus) this.focus = this.items.findIndex((it) => !it.disabled);
     if (document.pointerLockElement) document.exitPointerLock();
@@ -132,11 +140,49 @@ export class Menu {
         ], 120);
         break;
       case 'pause':
+        if (this.hooks.isGuest()) {
+          list([
+            { label: 'RESUME', act: () => this.hooks.resume() },
+            { label: 'LEAVE GAME', act: () => this.hooks.leave() },
+          ], 100);
+          break;
+        }
+        {
+          const n = this.hooks.guests().length;
+          list([
+            { label: 'RESUME', act: () => this.hooks.resume() },
+            { label: 'INVITE A PLAYER', act: () => this.open('invite') },
+            { label: `PLAYERS (${n})`, disabled: !n, act: () => this.open('players') },
+            { label: 'SAVE GAME', act: () => this.say(this.hooks.saveGame() ? 'SAVED' : 'COULD NOT SAVE (BROWSER STORAGE BLOCKED?)') },
+            { label: 'QUIT TO TITLE', act: () => this.hooks.quit() },
+          ], 92);
+        }
+        break;
+      case 'invite':
         list([
-          { label: 'RESUME', act: () => this.hooks.resume() },
-          { label: 'SAVE GAME', act: () => this.say(this.hooks.saveGame() ? 'SAVED' : 'COULD NOT SAVE (BROWSER STORAGE BLOCKED?)') },
-          { label: 'QUIT TO TITLE', act: () => this.hooks.quit() },
-        ], 100);
+          { label: this.code ? 'COPY INVITE CODE' : 'MAKING CODE...', disabled: !this.code, act: () => this.copy() },
+          { label: 'PASTE THEIR REPLY', disabled: !this.code, act: () => this.pasteFromClipboard() },
+          { label: 'BACK', act: () => this.back() },
+        ], 118);
+        break;
+      case 'request':
+        list([
+          { label: 'ACCEPT', act: () => { this.hooks.accept(this.asker); this.asker = null; this.open('pause'); this.say('JOINED'); } },
+          { label: 'DECLINE', act: () => { this.hooks.decline(this.asker); this.asker = null; this.open('pause'); } },
+        ], 120);
+        break;
+      case 'players':
+        list(this.hooks.guests().map((g) => ({ label: g.name, detail: 'KICK', act: () => { this.hooks.kick(g); this.say(`${g.name} WAS KICKED`); } })), 62, 220, 12, 2);
+        list([{ label: 'BACK', act: () => this.back() }], 62 + this.hooks.guests().length * 14 + 6, 220, 13);
+        break;
+      case 'reply':
+        list([
+          { label: this.code ? 'COPY REPLY CODE' : 'MAKING CODE...', disabled: !this.code, act: () => this.copy() },
+          { label: 'CANCEL', act: () => this.back() },
+        ], 118);
+        break;
+      case 'notice':
+        list([{ label: 'OK', act: () => this.hooks.toTitle() }], 130);
         break;
       case 'join':
         list([
@@ -164,7 +210,11 @@ export class Menu {
     switch (this.page) {
       case 'name': case 'character': this.open('characters'); break;
       case 'join': case 'delete': this.open('character'); break;
+      case 'reply': this.hooks.cancelJoin(); this.open('join'); break;
       case 'pause': this.hooks.resume(); break;
+      case 'invite': case 'players': this.open('pause'); break;
+      case 'request': break; // answer it
+      case 'notice': this.hooks.toTitle(); break;
     }
   }
 
@@ -189,14 +239,50 @@ export class Menu {
       this.open('character');
     } else if (this.page === 'join') {
       if (!v) return this.say('PASTE THE CODE FIRST');
-      const msg = this.hooks.join(this.save, v);
-      if (msg) this.say(msg);
+      this.code = null;
+      this.open('reply');
+      this.hooks.join(this.save, v).then(
+        (code) => { if (this.page === 'reply') { this.code = code; this.focus = 0; this.say(''); } },
+        (err) => { if (this.page === 'reply') { this.open('join'); this.say(err.message || "COULDN'T READ THAT CODE"); } });
     }
+  }
+
+  // Hosting: make an invite code for the invite page.
+  startInvite() {
+    this.code = null;
+    this.hooks.makeInvite().then(
+      (code) => { if (this.page === 'invite') { this.code = code; this.focus = 0; } },
+      () => { if (this.page === 'invite') this.say("THIS BROWSER CAN'T CONNECT TO OTHER PLAYERS"); });
+  }
+
+  async copy() {
+    this.say(await copyText(this.code) ? 'COPIED: NOW SEND IT TO THEM' : "COULDN'T COPY: YOUR BROWSER BLOCKED IT");
+  }
+
+  // Hosting: someone asks to join (main.js calls this).
+  ask(guest) {
+    this.asker = guest;
+    this.open('request');
+  }
+
+  // A message page, e.g. after being kicked (main.js calls this).
+  notice(title, msg) {
+    this.noticeTitle = title;
+    this.open('notice');
+    this.say(msg);
   }
 
   // Join codes arrive by paste: Ctrl+V / Cmd+V (the paste event), or the
   // PASTE CODE button, which reads the clipboard (the browser may ask).
   pasted(str) {
+    if (this.page === 'invite') {
+      if (!this.code) return;
+      this.say('CONNECTING...');
+      this.hooks.takeReply(str).then(
+        () => { if (this.page === 'invite') this.say('CONNECTING... THEY WILL ASK TO JOIN IN A MOMENT'); },
+        (err) => { if (this.page === 'invite') this.say(err.message || "COULDN'T READ THAT CODE"); });
+      return;
+    }
     this.field = (str ?? '').replace(/\s+/g, '');
     this.say(this.field ? 'CODE PASTED' : 'THE CLIPBOARD IS EMPTY');
   }
@@ -353,7 +439,31 @@ export class Menu {
         head('THIS CANNOT BE UNDONE', 96);
         break;
       case 'pause':
-        text(renderer, 'PAUSED', W / 2, 60, 3, C.hi, { align: 'center' });
+        text(renderer, 'PAUSED', W / 2, 54, 3, C.hi, { align: 'center' });
+        break;
+      case 'invite':
+        text(renderer, 'INVITE A PLAYER', W / 2, 14, 2, C.hi, { align: 'center' });
+        head('1. COPY YOUR CODE AND SEND IT TO THEM', 36);
+        this.drawCode(renderer, this.code, 'MAKING YOUR CODE...');
+        text(renderer, '2. THEY PASTE IT AND SEND A REPLY CODE BACK', W / 2, 86, 1, C.head, { align: 'center' });
+        text(renderer, '3. PASTE THEIR REPLY HERE (CTRL+V)', W / 2, 98, 1, C.head, { align: 'center' });
+        break;
+      case 'reply':
+        text(renderer, 'JOIN OTHER GAME', W / 2, 14, 2, C.hi, { align: 'center' });
+        head('SEND THIS REPLY CODE BACK TO THE HOST', 36);
+        this.drawCode(renderer, this.code, 'MAKING YOUR REPLY...');
+        text(renderer, this.code ? 'THEN WAIT HERE FOR THEM TO ACCEPT' : '', W / 2, 90, 1, C.head, { align: 'center' });
+        break;
+      case 'request':
+        text(renderer, this.asker?.name ?? '?', W / 2, 66, 2, C.hi, { align: 'center' });
+        head('WANTS TO JOIN YOUR GAME', 90);
+        break;
+      case 'players':
+        text(renderer, 'PLAYERS', W / 2, 20, 2, C.hi, { align: 'center' });
+        head('IN YOUR GAME', 42);
+        break;
+      case 'notice':
+        text(renderer, this.noticeTitle ?? '', W / 2, 80, 2, C.hi, { align: 'center' });
         break;
       case 'name':
         text(renderer, 'NEW CHARACTER', W / 2, 14, 2, C.hi, { align: 'center' });
@@ -363,7 +473,7 @@ export class Menu {
       case 'join':
         text(renderer, 'JOIN OTHER GAME', W / 2, 14, 2, C.hi, { align: 'center' });
         head('PASTE THE CODE THE HOST SENT YOU', 36);
-        this.drawCode(renderer);
+        this.drawCode(renderer, this.field, 'NO CODE YET');
         break;
     }
     this.items.forEach((it, i) => this.drawItem(renderer, it, i === this.focus));
@@ -381,11 +491,10 @@ export class Menu {
   }
 
   // The pasted join code: too long to show, so its start and its length.
-  drawCode(renderer) {
+  drawCode(renderer, f, empty) {
     const w = 220, h = 22, x = (W - w) / 2, y = 54;
     rect(renderer, x, y, w, h, C.box, C.boxEdge);
-    const f = this.field;
-    const shown = !f ? 'NO CODE YET' : f.length > 22 ? `${f.slice(0, 16)}... ${f.length}` : f;
+    const shown = !f ? empty : f.length > 22 ? `${f.slice(0, 16)}... ${f.length}` : f;
     text(renderer, shown, W / 2, y + 8, 1, f ? C.hi : C.dim, { align: 'center', shadow: null });
   }
 
@@ -410,6 +519,7 @@ export class Menu {
   hint() {
     if (this.typing) return 'TYPE, OR PICK LETTERS - ENTER/START: OK  ESC/B: BACK';
     if (this.page === 'join') return 'CTRL+V OR PASTE CODE  ENTER/A: PICK  ESC/B: BACK';
+    if (this.page === 'request') return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK';
     if (this.page === 'characters') return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK';
     return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK  ESC/B: BACK';
   }
