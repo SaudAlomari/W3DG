@@ -1,6 +1,7 @@
 # Deploys the lobby server (server/) to Cloudflare Workers whenever it
 # changes on main. Needs two repository secrets: CLOUDFLARE_API_TOKEN (an
-# "Edit Cloudflare Workers" token) and CLOUDFLARE_ACCOUNT_ID.
+# "Edit Cloudflare Workers" token) and CLOUDFLARE_ACCOUNT_ID. The token also
+# needs Account > Workers R2 Storage > Edit, for the accounts bucket.
 name: Deploy lobby server
 
 on:
@@ -19,3 +20,5 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: server
+          # The accounts bucket: made the first time, already there after.
+          preCommands: npx wrangler r2 bucket create w3dg-accounts || true

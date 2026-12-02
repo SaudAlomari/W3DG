@@ -214,7 +214,7 @@ const menu = new Menu(canvas, {
 });
 window.addEventListener('pagehide', () => { host?.closeAll(); guest?.leave(); });
 player.frozen = true;
-menu.open('characters');
+menu.start(); // the login page first, unless still logged in
 
 // Grab the mouse for looking (only works straight after a click or key).
 function capture() {
