@@ -1,6 +1,14 @@
 // The menus, drawn into the game's own 320x240 frame over a dimmed picture
 // of the courtyard:
 //
+//   checking     on start: is the login saved in this browser still good?
+//   offline      the server can't be reached: RETRY
+//   login        email or username + password, LOG IN / CREATE AN ACCOUNT
+//   register     email, username, password, confirm password
+//   entry        typing into one of those boxes with the on-screen grid
+//                (the gamepad's way in; the keyboard types straight into the
+//                focused box, and tapping a box on a phone brings up its
+//                own keyboard)
 //   characters   page 1: your saved characters, and NEW CHARACTER
 //   name         typing a new character's name
 //   look         what the new character looks like (skin, hair, beard...),
@@ -29,6 +37,7 @@ import { text, textWidth, rgb, hasGlyph } from './font.js';
 import { parseInvite } from './net.js';
 import { OPTIONS, defaultAppearance, randomAppearance, optionName } from './appearance.js';
 import { settings, set as setSetting, DEFAULTS, MARGIN_MAX, MARGIN_STEP } from './settings.js';
+import * as auth from './account.js';
 import { listSaves, createSave, deleteSave, MAX_SAVES, NAME_MAX, ago, playTimeText } from './saves.js';
 
 const W = 320, H = 240;
@@ -50,6 +59,19 @@ const C = {
 // The on-screen letter grid for typing (rows of keys).
 const GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', "456789-'/"];
 const INVITE_MAX = 22;
+// The login / register page's grid: the characters an email needs too.
+const AUTH_GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', '456789@._-'];
+
+// The boxes on the login and register pages.
+const FIELDS = {
+  login: { label: 'EMAIL OR USERNAME', max: 100 },
+  password: { label: 'PASSWORD', max: auth.PASSWORD_MAX, secret: true },
+  email: { label: 'EMAIL', max: 100, type: 'email' },
+  username: { label: 'USERNAME', max: 16 },
+  rpass: { label: 'PASSWORD', max: auth.PASSWORD_MAX, secret: true },
+  rpass2: { label: 'CONFIRM PASSWORD', max: auth.PASSWORD_MAX, secret: true },
+};
+const BOX_CHARS = 37; // characters that fit in a box
 const CELL_W = 18, CELL_H = 14, GRID_X = (W - GRID[0].length * CELL_W) / 2, GRID_Y = 92;
 
 // Gamepad (standard mapping).
@@ -75,11 +97,16 @@ export class Menu {
     this.repeat = { dir: null, t: 0 };
 
     this.asks = [];        // hosting: join requests waiting for an answer
+    this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '' };
+    this.caps = false;     // the grid types capitals into a password
+    this.busy = false;     // waiting for the server
+    this.pointerType = 'mouse';
+    canvas.addEventListener('pointerdown', (e) => { this.pointerType = e.pointerType; });
     window.addEventListener('keydown', (e) => this.onKey(e), true);
     document.addEventListener('paste', (e) => {
-      if (this.active && this.typing) {
+      if (this.active && this.typing && e.target !== this.input) {
         e.preventDefault();
-        for (const ch of e.clipboardData?.getData('text') ?? '') if (hasGlyph(ch) || ch === ' ') this.type(ch);
+        for (const ch of e.clipboardData?.getData('text') ?? '') if (this.formField() || hasGlyph(ch) || ch === ' ') this.type(ch);
       }
     });
     canvas.addEventListener('mousemove', (e) => {
@@ -95,6 +122,7 @@ export class Menu {
       const it = this.items[i];
       // A row with values: the left part steps back, the rest forward.
       if (it.change) it.change(this.pointX(e) < it.x + it.w * 0.4 ? -1 : 1);
+      else if (it.field) { if (this.pointerType === 'touch') this.phoneKeyboard(it.field); } // focused: type away
       else this.activate();
     });
   }
@@ -115,6 +143,105 @@ export class Menu {
   close() {
     this.active = false;
     this.page = null;
+    this.input?.blur();
+  }
+
+  // --- Accounts --------------------------------------------------------------
+
+  // On start: straight to the characters if this browser is still logged
+  // in, else the login page.
+  async start() {
+    this.open('checking');
+    const r = await auth.resume();
+    if (r === 'ok') this.open('characters');
+    else if (r === 'none') this.open('login');
+    else { this.open('offline'); this.say(r); }
+  }
+
+  formField() {
+    if (this.page === 'entry') return this.entryField;
+    return this.items[this.focus]?.field ?? null;
+  }
+
+  async submitAuth() {
+    if (this.busy) return;
+    const f = this.form;
+    let err = null;
+    if (this.page === 'login') {
+      if (!f.login.trim() || !f.password) return this.say('TYPE YOUR EMAIL OR USERNAME AND PASSWORD');
+      this.busy = true;
+      this.say('LOGGING IN...');
+      err = await auth.login(f.login.trim(), f.password);
+    } else {
+      if (!auth.EMAIL.test(f.email.trim())) return this.say('THAT EMAIL DOES NOT LOOK RIGHT');
+      if (!auth.USERNAME.test(f.username)) return this.say('USERNAME: 3-16 LETTERS, DIGITS, - OR _');
+      if (f.rpass.length < auth.PASSWORD_MIN) return this.say(`PASSWORD: AT LEAST ${auth.PASSWORD_MIN} CHARACTERS`);
+      if (f.rpass !== f.rpass2) return this.say("THE PASSWORDS DON'T MATCH");
+      this.busy = true;
+      this.say('CREATING YOUR ACCOUNT...');
+      err = await auth.register(f.email.trim(), f.username, f.rpass);
+    }
+    this.busy = false;
+    if (err) return this.say(err);
+    this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '' };
+    this.open('characters');
+    this.say(`WELCOME, ${auth.account.username}`);
+  }
+
+  async logout() {
+    await auth.logout();
+    this.open('login');
+  }
+
+  // Phones: a hidden text box, so tapping a box brings up the phone's own
+  // keyboard. What's typed there is copied into the form.
+  phoneKeyboard(field) {
+    if (!this.input) {
+      const el = this.input = document.createElement('input');
+      el.setAttribute('autocapitalize', 'none');
+      el.setAttribute('autocorrect', 'off');
+      el.setAttribute('spellcheck', 'false');
+      el.style.cssText = 'position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;font-size:16px;border:0;padding:0;';
+      (this.canvas.parentElement ?? document.body).appendChild(el);
+      el.addEventListener('input', () => {
+        const f = this.inputField;
+        if (!f) return;
+        this.form[f] = '';
+        for (const ch of el.value) this.typeForm(f, ch);
+        if (el.value !== this.form[f]) el.value = this.form[f];
+      });
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); el.blur(); this.next(); }
+      });
+      el.addEventListener('blur', () => { this.inputField = null; });
+    }
+    const def = FIELDS[field];
+    this.inputField = field;
+    this.input.type = def.secret ? 'password' : def.type ?? 'text';
+    this.input.value = this.form[field];
+    this.input.focus();
+  }
+
+  // Enter in a box: on to the next box, or send the form from the last one.
+  next() {
+    const fields = this.items.filter((it) => it.field);
+    const i = fields.indexOf(this.items[this.focus]);
+    if (i >= 0 && i < fields.length - 1) this.focus = this.items.indexOf(fields[i + 1]);
+    else this.submitAuth();
+  }
+
+  typeForm(f, ch) {
+    const def = FIELDS[f];
+    if (this.form[f].length >= def.max) return;
+    const code = ch.charCodeAt(0);
+    if (def.secret) {
+      if (code < 32 || code > 126) return;
+    } else {
+      ch = ch.toLowerCase();
+      if (!/[a-z0-9@._+-]/.test(ch)) return;
+      if (f === 'username' && !/[a-z0-9_-]/.test(ch)) return;
+    }
+    this.form[f] += ch;
   }
 
   // Lay out the current page's items: each { label, x, y, w, h, act, ... }.
@@ -126,7 +253,45 @@ export class Menu {
         y += h + gap;
       }
     };
+    const fields = (keys, y, gap = 24) => {
+      for (const k of keys) {
+        items.push({ x: 40, y, w: 240, h: 13, field: k, label: FIELDS[k].label });
+        y += gap;
+      }
+      return y;
+    };
     switch (this.page) {
+      case 'login': {
+        const y = fields(['login', 'password'], 70);
+        list([
+          { label: this.busy ? 'LOGGING IN...' : 'LOG IN', disabled: this.busy, act: () => this.submitAuth() },
+          { label: 'CREATE AN ACCOUNT', disabled: this.busy, act: () => this.open('register') },
+        ], y + 2, 160);
+        break;
+      }
+      case 'register': {
+        const y = fields(['email', 'username', 'rpass', 'rpass2'], 54);
+        list([
+          { label: this.busy ? 'CREATING...' : 'CREATE ACCOUNT', disabled: this.busy, act: () => this.submitAuth() },
+          { label: 'BACK TO LOG IN', disabled: this.busy, act: () => this.back() },
+        ], y + 2, 160);
+        break;
+      }
+      case 'offline':
+        list([{ label: 'TRY AGAIN', act: () => this.start() }], 130);
+        break;
+      case 'entry': {
+        AUTH_GRID.forEach((row, r) => [...row].forEach((ch, c) => items.push({
+          label: ch, key: true, x: GRID_X + c * CELL_W, y: GRID_Y + r * CELL_H, w: CELL_W - 2, h: CELL_H - 2,
+          act: () => this.type(ch),
+        })));
+        const y = GRID_Y + AUTH_GRID.length * CELL_H + 6, bw = 40, gap = 5, x0 = (W - (4 * bw + 3 * gap)) / 2;
+        const secret = FIELDS[this.entryField]?.secret;
+        [secret ? [this.caps ? 'UPPER' : 'LOWER', () => { this.caps = !this.caps; }] : ['CLEAR', () => { this.form[this.entryField] = ''; }],
+          ['DEL', () => this.erase()], ['OK', () => this.submit()], ['BACK', () => this.back()]]
+          .forEach(([label, act], i) => items.push({ label, key2: i, x: x0 + i * (bw + gap), y, w: bw, h: 13, act }));
+        break;
+      }
       case 'characters': {
         const saves = listSaves();
         list(saves.map((s) => ({
@@ -134,7 +299,8 @@ export class Menu {
           act: () => { this.save = s; this.open('character'); },
         })), 62, 220, 12, 2);
         const full = saves.length >= MAX_SAVES;
-        list([{ label: '+ NEW CHARACTER', disabled: full, act: () => this.open('name') }],
+        list([{ label: '+ NEW CHARACTER', disabled: full, act: () => this.open('name') },
+          { label: 'LOG OUT', act: () => this.logout() }],
           62 + saves.length * 14 + (saves.length ? 6 : 0), 220, 13);
         if (full) this.note = `${MAX_SAVES} CHARACTERS MAX: DELETE ONE TO MAKE ROOM`;
         break;
@@ -259,6 +425,13 @@ export class Menu {
 
   back() {
     switch (this.page) {
+      case 'register': if (!this.busy) this.open('login'); break;
+      case 'entry': {
+        const f = this.entryField;
+        this.open(this.entryFrom);
+        this.focus = Math.max(0, this.items.findIndex((it) => it.field === f));
+        break;
+      }
       case 'name': case 'character': this.open('characters'); break;
       case 'look': this.field = this.newName; this.open('name', { keepField: true }); break;
       case 'join': case 'delete': this.open('character'); break;
@@ -273,12 +446,19 @@ export class Menu {
 
   // --- Text entry ------------------------------------------------------------
 
-  get typing() { return this.page === 'name' || this.page === 'invite'; }
-  get fieldMax() { return this.page === 'invite' ? INVITE_MAX : NAME_MAX; }
+  get typing() { return this.page === 'name' || this.page === 'invite' || !!this.formField(); }
+  get fieldMax() { return this.page === 'invite' ? INVITE_MAX : this.page === 'entry' ? FIELDS[this.entryField].max : NAME_MAX; }
 
   invitesFor(save) { return this.hooks.games(save.name).filter((g) => g.via === 'invite').length; }
 
   type(ch) {
+    const f = this.formField();
+    if (f) {
+      // The grid's letters are capitals: lower case unless CAPS is on.
+      if (this.page === 'entry' && /[A-Z]/.test(ch) && !this.caps) ch = ch.toLowerCase();
+      this.typeForm(f, ch);
+      return;
+    }
     const max = this.fieldMax;
     if (this.page === 'name' && ch === '/') return;
     if (this.page === 'invite' && ch === '/' && this.field.includes('/')) return;
@@ -286,9 +466,15 @@ export class Menu {
     if (this.field.length < max) this.field += ch.toUpperCase();
   }
 
-  erase() { this.field = this.field.slice(0, -1); }
+  erase() {
+    const f = this.formField();
+    if (f) this.form[f] = this.form[f].slice(0, -1);
+    else this.field = this.field.slice(0, -1);
+  }
 
   submit() {
+    if (this.page === 'entry') { this.back(); return; }
+    if (this.formField()) { this.next(); return; }
     const v = this.field.trim();
     if (this.page === 'name') {
       if (!v) return this.say('TYPE A NAME FIRST');
@@ -347,7 +533,16 @@ export class Menu {
 
   activate() {
     const it = this.items[this.focus];
-    if (it && !it.disabled) it.act();
+    if (!it || it.disabled) return;
+    if (it.field) {
+      // A box: type into it with the on-screen grid.
+      this.entryFrom = this.page;
+      this.entryField = it.field;
+      this.caps = false;
+      this.open('entry');
+      return;
+    }
+    it.act();
   }
 
   // Move the focus to the nearest item in direction (dx, dy); round to the
@@ -376,14 +571,19 @@ export class Menu {
 
   onKey(e) {
     if (!this.active) return;
+    if (this.input && e.target === this.input) return; // the phone's keyboard
     let handled = true;
     const k = e.code;
-    if (this.typing && e.key.length === 1 && hasGlyph(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) this.type(e.key);
+    const form = !!this.formField();
+    if (this.typing && e.key.length === 1 && (form || hasGlyph(e.key)) && !e.ctrlKey && !e.metaKey && !e.altKey) this.type(e.key);
+    else if (k === 'Tab' && (this.page === 'login' || this.page === 'register')) this.move(0, e.shiftKey ? -1 : 1);
     else if (k === 'ArrowUp' || (!this.typing && k === 'KeyW')) this.move(0, -1);
     else if (k === 'ArrowDown' || (!this.typing && k === 'KeyS')) this.move(0, 1);
     else if (k === 'ArrowLeft' || (!this.typing && k === 'KeyA')) this.move(-1, 0);
     else if (k === 'ArrowRight' || (!this.typing && k === 'KeyD')) this.move(1, 0);
     else if (k === 'Enter' || k === 'NumpadEnter') { if (this.typing) this.submit(); else this.activate(); }
+    else if (form && k === 'Backspace') this.erase();
+    else if (k === 'Backspace' && (this.page === 'login' || this.page === 'register')) this.back();
     else if (k === 'Space' && !this.typing) this.activate();
     else if (k === 'Backspace') { if (this.typing) this.erase(); else this.back(); }
     else if (k === 'Escape') this.back();
@@ -449,7 +649,8 @@ export class Menu {
     else if (pressed(PAD.B)) this.back();
     else if (pressed(PAD.X) && this.typing) this.erase();
     else if (pressed(PAD.START)) {
-      if (this.typing) this.submit();
+      if (this.page === 'login' || this.page === 'register') this.submitAuth();
+      else if (this.typing) this.submit();
       else if (this.page === 'pause') this.hooks.resume();
       else this.activate();
     }
@@ -484,6 +685,27 @@ export class Menu {
     else dim(renderer, this.page === 'pause' ? 0.5 : 0.62);
     const head = (str, y) => text(renderer, str, W / 2, y, 1, C.head, { align: 'center' });
     switch (this.page) {
+      case 'checking':
+        text(renderer, 'W3DG', W / 2, 60, 4, C.title, { align: 'center' });
+        head('CHECKING YOUR LOGIN' + '...'.slice(0, 1 + (this.time * 2 % 3 | 0)), 110);
+        break;
+      case 'offline':
+        text(renderer, 'W3DG', W / 2, 40, 4, C.title, { align: 'center' });
+        head("CAN'T REACH THE GAME SERVER", 96);
+        break;
+      case 'login':
+        text(renderer, 'W3DG', W / 2, 14, 4, C.title, { align: 'center' });
+        head('LOG IN', 48);
+        break;
+      case 'register':
+        text(renderer, 'CREATE ACCOUNT', W / 2, 12, 2, C.hi, { align: 'center' });
+        head('NO EMAIL CHECK YET - JUST REMEMBER YOUR PASSWORD', 30);
+        break;
+      case 'entry':
+        text(renderer, FIELDS[this.entryField].label, W / 2, 14, 2, C.hi, { align: 'center' });
+        if (FIELDS[this.entryField].secret) head(this.caps ? 'TYPING CAPITALS' : 'TYPING LOWER CASE', 36);
+        this.drawField(renderer);
+        break;
       case 'characters':
         text(renderer, 'W3DG', W / 2, 14, 4, C.title, { align: 'center' });
         head('CHOOSE YOUR CHARACTER', 48);
@@ -561,6 +783,7 @@ export class Menu {
     }
     if (['characters', 'character', 'name', 'delete'].includes(this.page)) {
       text(renderer, `PLAYER ID: ${this.hooks.myId()}`, W - 4, 4, 1, C.dim, { align: 'right' });
+      if (auth.account.username) text(renderer, auth.account.username, 4, 4, 1, C.dim);
     }
     this.items.forEach((it, i) => this.drawItem(renderer, it, i === this.focus));
     if (this.page === 'look') text(renderer, 'STARTS IN PLAIN CLOTHES', 92, 212, 1, C.dim, { align: 'center' });
@@ -568,17 +791,35 @@ export class Menu {
     text(renderer, this.hint(), W / 2, 226, 1, C.dim, { align: 'center' });
   }
 
+  // What a form box shows: stars for a password, and the end of anything
+  // too long to fit.
+  boxText(f, room = BOX_CHARS) {
+    const v = FIELDS[f].secret ? '*'.repeat(this.form[f].length) : this.form[f];
+    return v.length > room ? v.slice(v.length - room) : v;
+  }
+
   drawField(renderer) {
     const max = this.fieldMax;
-    const scale = max > 16 ? 1 : 2, w = Math.max(160, textWidth('M'.repeat(max), scale) + 12), h = 7 * scale + 8;
+    const scale = max > 16 ? 1 : 2, w = Math.min(300, Math.max(160, textWidth('M'.repeat(max), scale) + 12)), h = 7 * scale + 8;
     const x = (W - w) / 2, y = 54;
     rect(renderer, x, y, w, h, C.box, C.boxEdge);
-    const shown = this.field + (this.time * 2.5 & 1 && this.field.length < max ? '_' : ' ');
+    const value = this.page === 'entry' ? this.boxText(this.entryField, Math.floor((w - 12) / 6) - 1) : this.field;
+    const len = this.page === 'entry' ? this.form[this.entryField].length : this.field.length;
+    const shown = value + (this.time * 2.5 & 1 && len < max ? '_' : ' ');
     text(renderer, shown, x + 6, y + 4, scale, C.hi);
   }
 
   drawItem(renderer, it, sel) {
     const col = it.disabled ? C.off : sel ? C.hi : C.text;
+    if (it.field) {
+      // A form box: its name above, what's typed inside.
+      text(renderer, it.label, it.x, it.y - 9, 1, sel ? C.head : C.dim);
+      rect(renderer, it.x, it.y, it.w, it.h, C.box, sel ? C.selEdge : C.boxEdge);
+      const cursor = sel && !this.busy && this.time * 2.5 & 1 ? '_' : '';
+      text(renderer, this.boxText(it.field) + cursor, it.x + 5, it.y + 3, 1, C.hi);
+      if (sel) text(renderer, '>', it.x - 8, it.y + 3, 1, C.selEdge);
+      return;
+    }
     if (it.key) {
       if (sel) rect(renderer, it.x, it.y, it.w, it.h, C.selFill, C.selEdge);
       text(renderer, it.label, it.x + it.w / 2, it.y + (it.h - 7) / 2, 1, col, { align: 'center' });
@@ -602,6 +843,9 @@ export class Menu {
   }
 
   hint() {
+    if (this.page === 'login' || this.page === 'register') return 'TYPE IN THE BOX  ENTER: NEXT  A: LETTER GRID';
+    if (this.page === 'entry') return 'PICK LETTERS  X: DELETE  START/ENTER: DONE';
+    if (this.page === 'checking') return '';
     if (this.typing) return 'TYPE, OR PICK LETTERS - ENTER/START: OK  ESC/B: BACK';
     if (this.page === 'look' || this.page === 'settings') return 'ARROWS/D-PAD: CHOOSE, CHANGE  A: PICK  B: BACK';
     if (this.page === 'request') return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK';

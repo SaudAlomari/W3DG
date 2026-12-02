@@ -1,4 +1,8 @@
-// The W3DG lobby: the one small server the game uses. It only passes short
+// The W3DG server. Two jobs:
+//  - accounts: log in / register, stored in R2 (see accounts.js, /auth/*)
+//  - the lobby, below.
+//
+// The lobby only passes short
 // messages between browsers so they can find each other (public games,
 // invites, join requests, and setting up the direct connection). The game
 // itself then runs straight between the browsers; nothing about it comes
@@ -15,6 +19,7 @@
 // using WebSocket hibernation so an idle lobby costs nothing.
 
 import { DurableObject } from 'cloudflare:workers';
+import { handleAuth } from './accounts.js';
 
 const MAX_MESSAGE = 16 * 1024; // bytes; lobby messages are small
 const ID = /^[a-z0-9]{1,12}$/;
@@ -56,6 +61,8 @@ export class Lobby extends DurableObject {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const auth = await handleAuth(request, env);
+    if (auth) return auth;
     if (request.headers.get('Upgrade') !== 'websocket') {
       return new Response('W3DG lobby: up and running.\n', { headers: { 'content-type': 'text/plain' } });
     }

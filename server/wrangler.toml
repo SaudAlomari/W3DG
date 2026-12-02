@@ -12,3 +12,9 @@ class_name = "Lobby"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Lobby"]
+
+# Player accounts (see accounts.js). The deploy workflow creates the bucket
+# if it doesn't exist yet.
+[[r2_buckets]]
+binding = "ACCOUNTS"
+bucket_name = "w3dg-accounts"

@@ -15,6 +15,20 @@ python3 -m http.server
 
 then open http://localhost:8000.
 
+## Accounts
+
+The game opens on a **log in** page: email or username, and password, or
+**Create an account** (email, username, password, confirm password). Once
+logged in, the browser remembers it for 30 days, so next time it goes
+straight to the characters; **Log out** is under the character list. Type
+straight into the boxes, tap a box on a phone for its keyboard, or press A
+on a gamepad for the letter grid.
+
+Accounts live in Cloudflare R2 (bucket `w3dg-accounts`), behind the same
+Worker as the lobby (`server/accounts.js`). Passwords are stored only as
+salted PBKDF2-SHA256 hashes; logins are random session tokens. There is no
+email check yet. Characters and saves are still kept in the browser.
+
 ## Title menu and saves
 
 The game opens on a title menu over the courtyard:
