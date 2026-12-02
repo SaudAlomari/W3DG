@@ -72,6 +72,7 @@
       font: 16px monospace;
       cursor: pointer;
       opacity: 0.6;
+      z-index: 6;
     }
     #exit-fullscreen:hover { opacity: 1; }
     #stage:fullscreen #exit-fullscreen, #stage.fs #exit-fullscreen { display: block; }
@@ -86,6 +87,77 @@
       cursor: pointer;
     }
     #fullscreen:hover { background: #333; }
+    /* Touch controls (see touch.js): over the stage, so they stay in full
+       screen; anchored to the stage's edges, so on a phone held sideways in
+       full screen they sit out in the black side bars where there's room. */
+    #stage .touch {
+      --u: clamp(38px, 12.5vmin, 72px);
+      --sl: max(10px, env(safe-area-inset-left));
+      --sr: max(10px, env(safe-area-inset-right));
+      --st: max(8px, env(safe-area-inset-top));
+      --sb: max(10px, env(safe-area-inset-bottom));
+      display: none;
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+      font-family: monospace;
+    }
+    #stage .touch.on { display: block; }
+    .touch .tzone { position: absolute; top: 0; bottom: 0; width: 50%; touch-action: none; }
+    .touch .tmove { left: 0; }
+    .touch .tlook { right: 0; }
+    .touch .tstick {
+      position: absolute;
+      left: calc(var(--sl) + var(--u) * 1.3);
+      top: calc(100% - var(--sb) - var(--u) * 1.3);
+      width: calc(var(--u) * 2.2);
+      height: calc(var(--u) * 2.2);
+      margin: calc(var(--u) * -1.1) 0 0 calc(var(--u) * -1.1);
+      border-radius: 50%;
+      border: 2px solid rgba(90, 80, 70, 0.55);
+      background: rgba(18, 14, 12, 0.25);
+      pointer-events: none;
+      opacity: 0.6;
+    }
+    .touch .tstick.held { opacity: 1; }
+    .touch .tknob {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: calc(var(--u) * 0.95);
+      height: calc(var(--u) * 0.95);
+      margin: calc(var(--u) * -0.475) 0 0 calc(var(--u) * -0.475);
+      border-radius: 50%;
+      background: rgba(196, 188, 172, 0.35);
+      border: 2px solid rgba(196, 188, 172, 0.6);
+    }
+    .touch .tbtn {
+      position: absolute;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+      border-radius: 50%;
+      border: 2px solid rgba(90, 80, 70, 0.85);
+      background: rgba(18, 14, 12, 0.45);
+      color: rgba(196, 188, 172, 0.9);
+      font-weight: bold;
+      letter-spacing: 0.5px;
+      touch-action: none;
+      z-index: 2;
+    }
+    .touch .tpause { border-radius: 6px; }
+    .touch .tbtn.held { background: rgba(84, 18, 14, 0.75); border-color: #b02c1e; color: #ffeec8; }
+    .touch .tbtn.lit { border-color: #d6ac2c; color: #ffeec8; }
+    .touch .tattack { z-index: 3; }
+    .touch .tcancel { display: none; z-index: 4; pointer-events: none; font-size: calc(var(--u) * 0.45) !important; }
+    .touch .tcancel.on { display: flex; }
+    .touch .tcancel.hot { background: rgba(176, 44, 30, 0.85); border-color: #ff7060; color: #fff; }
     #hud { text-align: center; padding: 0 8px; }
     #hud .on { color: #9f9; }
     #hud .off { color: #f77; text-decoration: line-through; }

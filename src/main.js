@@ -28,6 +28,7 @@ import { lookFor, cleanAppearance, sameAppearance } from './appearance.js';
 import { blobShadow, translationXZ } from './npc.js';
 import { storeSave } from './saves.js';
 import './fullscreen.js';
+import { Touch } from './touch.js';
 
 const canvas = document.getElementById('screen');
 const renderer = new Renderer(canvas);
@@ -265,7 +266,7 @@ window.addEventListener('pagehide', saveGame);
 
 function updateHud(fps) {
   if (mode === 'title') {
-    hudText.innerHTML = '<span class="dim">mouse, keyboard or gamepad · saves stay in this browser</span>';
+    hudText.innerHTML = '<span class="dim">mouse, keyboard, gamepad or touch · saves stay in this browser</span>';
     return;
   }
   const s = renderer.settings;
@@ -277,8 +278,9 @@ function updateHud(fps) {
   hudText.innerHTML =
     Object.entries(toggles).map(([c, n]) => flag(c, n)).join(' ') +
     ` <span class="dim">[V] view ${VIEWS.indexOf(view.mode) + 1}: ${VIEW_NAMES[view.mode]} · [Q] ${player.weapon.name} · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
+    (touch.enabled ? `<br><span class="dim">touch: left thumb move · ❚❚ pause · drag right side to look · ATTACK ${player.weapon.type === 'melee' ? 'swing' : 'hold + drag to aim, let go to ' + (player.weapon.type === 'rapid' ? 'lower (let go and tap again quickly to breathe fire)' : 'shoot') + ', drop on ✕ to cancel'}</span>` : '') +
     (gamepad.connected ? `<br><span class="dim">pad: L-stick move (L3 run) · R-stick look · RT ${player.weapon.type === 'melee' ? 'attack' : 'aim / fire'} · LT block · D-pad ◄► weapon · R3 view · Start pause</span>` : '') +
-    `<br><span class="dim">WASD move · Shift run · mouse look (${look}) · ${player.weapon.hint} · Q / wheel switch weapon</span>` +
+    (touch.enabled ? '' : `<br><span class="dim">WASD move · Shift run · mouse look (${look}) · ${player.weapon.hint} · Q / wheel switch weapon</span>`) +
     `<br><span class="dim">${pools} · headbands: none = weak, <span style="color:#d6ac2c">gold</span> = defensive, <span style="color:#d0281c">red</span> = hostile${fighting ? ` · <span style="color:#f77">${fighting} after you</span>` : ''}</span>`;
 }
 
@@ -293,6 +295,7 @@ function cycleView() {
   player.view = view.mode;
 }
 const padActions = { view: cycleView, pause: openPause };
+const touch = new Touch(document.getElementById('stage'), player, padActions);
 
 // Loose an arrow from `from` so it comes down on `target`: aimed straight
 // at it with a little loft added so gravity brings it down right there.
@@ -383,6 +386,7 @@ function frame(now) {
   // The menu reads the pad itself while it's up.
   if (!menu.active) gamepad.update(dt, player, padActions, paused);
   else player.padMove = null;
+  touch.update(mode === 'game' && !menu.active);
   if (mode === 'title') { titleFrame(dt); return; }
   // With others in the world it doesn't stop for a menu (you just stand).
   paused = testPause || (menu.active && !online());
