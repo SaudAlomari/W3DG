@@ -1,5 +1,8 @@
 // Low-poly humanoid characters built entirely from code, PS1 style.
 //
+// Look: realistic proportions in grim dark-fantasy gear (chainmail under a
+// faded tabard, leather, rusty plate, hoods and ragged cloaks).
+//
 // A character is a small tree of rigid body parts (a "bone hierarchy"):
 //
 //   hips ─┬─ torso ─┬─ head
@@ -8,54 +11,68 @@
 //         ├─ thigh L ── shin L ── foot L
 //         └─ thigh R ── shin R ── foot R
 //
-// Each part is one mesh (a tapered box or two) modelled around its own joint,
+// Each part is one mesh (a few tapered boxes) modelled around its own joint,
 // so rotating the joint swings the part and everything hanging off it. That's
 // how most PS1 characters worked: no skinning, just segments that pivot.
 //
-// All of a character's skin, clothes and face live in one 64x64 texture
-// atlas that is painted from code; each box face points at a region of it.
-// The character faces +Z in its own space and stands on y = 0.
+// All of a character's skin, clothes, armour and face live in one 128x128
+// texture atlas that is painted from code; each box face points at a region
+// of it. The character faces +Z in its own space and stands on y = 0.
 
 import { Mesh } from './mesh.js';
 import { Texture, hash, fbm } from './texture.js';
 import { multiply, translation, rotationX, rotationY, rotationZ } from './math.js';
 
-const ATLAS = 64;
+const ATLAS = 128;
 
-// Atlas regions in pixels: [x, y, width, height].
+// Atlas regions in pixels: [x, y, width, height]. A hooded look paints its
+// hood into the four head regions instead of a bare head.
 const R = {
-  face: [0, 0, 16, 16],
-  headSide: [16, 0, 16, 16],   // drawn for the character's left; mirrored for the right
-  headBack: [32, 0, 16, 16],
-  hairTop: [48, 0, 16, 16],
-  torsoFront: [0, 16, 16, 24],
-  torsoBack: [16, 16, 16, 24],
-  torsoSide: [32, 16, 8, 24],
-  shirt: [40, 16, 8, 8],
-  skin: [40, 24, 8, 8],
-  pants: [40, 32, 8, 8],
-  forearm: [48, 16, 8, 16],
-  shoe: [56, 16, 8, 8],
-  pelvisFront: [0, 40, 16, 8],
-  pelvisSide: [16, 40, 8, 8],
-  thigh: [24, 40, 8, 16],
-  shin: [32, 40, 8, 16],
-  pack: [48, 32, 16, 16],       // only painted for looks with a backpack
-  packSide: [48, 48, 8, 8],
+  face: [0, 0, 32, 32],
+  headSide: [32, 0, 32, 32],   // drawn for the character's left; mirrored for the right
+  headBack: [64, 0, 32, 32],
+  hairTop: [96, 0, 32, 32],
+  torsoFront: [0, 32, 32, 48],
+  torsoBack: [32, 32, 32, 48],
+  torsoSide: [64, 32, 16, 48],
+  sleeve: [80, 32, 16, 32],     // upper arm
+  fore: [96, 32, 16, 32],       // bracer or gauntlet
+  hand: [112, 32, 16, 16],      // glove
+  skin: [112, 48, 16, 16],
+  plate: [80, 64, 16, 16],
+  mail: [96, 64, 16, 16],
+  leather: [112, 64, 16, 16],
+  pelvisFront: [0, 80, 32, 16],
+  pelvisSide: [32, 80, 16, 16],
+  hair: [48, 80, 16, 16],
+  pauldron: [64, 80, 16, 16],
+  boot: [80, 80, 16, 16],
+  wool: [96, 80, 16, 16],       // cloak / mantle / hood cloth
+  thigh: [0, 96, 16, 32],
+  shin: [16, 96, 16, 32],
+  cloak: [32, 96, 32, 32],
+  cloakSide: [64, 96, 16, 32],
+  pack: [80, 96, 16, 16],
+  packSide: [96, 96, 16, 16],
 };
 const mirror = (r) => [...r, true];
 
 // --- Texture -------------------------------------------------------------
 
 const mul = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+const mixc = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+const grey = (c, t) => { const g = (c[0] + c[1] + c[2]) / 3; return mixc(c, [g, g, g], t); };
 
-// Paint the atlas for one character. `look` holds the palette and hair style.
+const METAL = [122, 118, 108], RUST = [110, 66, 40], MAIL = [108, 106, 100];
+
+// Paint the atlas for one character. `look` holds the palette and options
+// (see LOOKS at the bottom of this file).
 export function characterTexture(look) {
   const tex = new Texture(ATLAS);
   const seed = look.seed;
-  const { skin, hair, shirt, trim, pants, shoes, belt } = look;
+  const { skin, hair, eyes, tabard, leather, trousers, boots, wool } = look;
+  const style = look.hairStyle;
 
-  // Fill a region, calling fn(x, y, w, h) -> [r, g, b] for each local pixel.
   const paint = (rect, fn) => {
     const [rx, ry, rw, rh] = rect;
     for (let y = 0; y < rh; y++) {
@@ -65,145 +82,235 @@ export function characterTexture(look) {
       }
     }
   };
-  // Cloth: soft noise plus a faint weave so flat colour doesn't look plastic.
-  const cloth = (c, x, y, s = 0) => mul(c, 0.86 + fbm(x / 16, y / 16, 2, seed + s) * 0.28 + ((x + y) & 1) * 0.04);
-  const skinAt = (x, y) => mul(skin, 0.95 + (hash(x, y, seed + 3) - 0.5) * 0.06);
-  // Hair: streaks running down, from a per-column tint.
-  const hairAt = (x, y) => mul(hair, 0.72 + hash(x, 0, seed + 5) * 0.3 + (hash(x, y >> 2, seed + 6) - 0.5) * 0.12);
-  const style = look.hairStyle;
-  // Optional headband (NPC temperament: see npc.js), round the forehead.
-  const bandAt = (x, y) => mul(look.band, (y === 4 ? 0.8 : 1) * (0.92 + hash(x, y, seed + 9) * 0.12));
-
-  // Face, 16x16. Built up a feature at a time on a skin base.
-  paint(R.face, (x, y) => {
-    let c = skinAt(x, y);
-    if (x <= 1 || x >= 14) c = mul(c, 0.85);   // sides turn away from the light
-    if (y === 15) c = mul(c, 0.82);            // under the chin
-    // Brows and eyes.
-    if (y === 5 && ((x >= 3 && x <= 6) || (x >= 9 && x <= 12))) c = mul(hair, 0.55);
-    if (y === 6 && ((x >= 4 && x <= 6) || (x >= 9 && x <= 11))) c = mul(c, 0.78);
-    if (y === 7 && ((x >= 4 && x <= 6) || (x >= 9 && x <= 11))) {
-      c = (x === 5 || x === 10) ? look.eyes : [205, 198, 182];
-    }
-    // Nose: a lit ridge and shadowed nostrils.
-    if ((y === 8 || y === 9) && x === 8) c = mul(c, 1.08);
-    if ((y === 8 || y === 9) && x === 7) c = mul(c, 0.9);
-    if (y === 10 && (x === 7 || x === 8)) c = mul(c, 0.7);
-    // Mouth.
-    if (y === 12 && x >= 6 && x <= 9) c = [skin[0] * 0.72, skin[1] * 0.48, skin[2] * 0.46];
-    if (y === 13 && x >= 6 && x <= 9) c = mul(c, 0.9);
-    // Beard covers the jaw and chin but leaves the mouth.
-    if (look.beard && ((y >= 11 && !(y === 12 && x >= 6 && x <= 9)) || ((x <= 2 || x >= 13) && y >= 7))) {
-      c = hairAt(x, y);
-    }
-    // Hairline.
-    if (style === 'short' && (y <= 2 || (y === 3 && (x <= 2 || x >= 13)))) c = hairAt(x, y);
-    if (style === 'long' && (y <= 3 || x <= 1 || x >= 14)) c = hairAt(x, y);
-    if (style === 'bald' && y === 0) c = mul(c, 0.9);
-    if (look.band && (y === 3 || y === 4)) c = bandAt(x, y);
+  // Worn cloth and leather: blotchy dirt, the odd dark speck, a little
+  // washed-out.
+  const grime = (c, x, y, s = 0) => {
+    let k = 0.74 + fbm(x / 32, y / 32, 3, seed + s) * 0.4;
+    if (hash(x, y, seed + s) > 0.94) k *= 0.72;
+    return grey(mul(c, k), 0.12);
+  };
+  // Dull plate: brushed streaks and patches of rust.
+  const metal = (x, y, s = 0) => {
+    let c = mul(METAL, 0.8 + hash(x, y >> 3, seed + s) * 0.15 + (hash(x, y, s) - 0.5) * 0.1);
+    const r = fbm(x / 16, y / 16, 2, seed + s + 9);
+    if (r > 0.62) c = mixc(c, RUST, (r - 0.62) * 2.5);
     return c;
-  });
+  };
+  // Chainmail: staggered rows of rings, rust creeping in.
+  const mail = (x, y, s = 0) => {
+    let c = mul(MAIL, ((x + (y >> 1)) & 1) === 0 ? 1 : 0.55);
+    if (y & 1) c = mul(c, 0.82);
+    const r = fbm(x / 16, y / 16, 2, seed + s + 3);
+    if (r > 0.6) c = mixc(c, RUST, (r - 0.6) * 2);
+    return mul(c, 0.85 + hash(x, y, s + 2) * 0.2);
+  };
+  const skinAt = (x, y) => mul(skin, 0.96 + (hash(x, y, seed + 4) - 0.5) * 0.06);
+  const hairAt = (x, y) => mul(hair, 0.7 + hash(x, 0, seed + 5) * 0.35 + (hash(x, y >> 2, seed + 6) - 0.5) * 0.15);
+  const stubble = (c, x, y) => mixc(c, hair, 0.12 + hash(x, y, seed + 8) * 0.2);
+  // Temperament headband (see npc.js): a strip of dyed cloth.
+  const bandAt = (x, y, top) => mul(look.band, (y === top + 2 ? 0.75 : 1) * (0.9 + hash(x, y, seed + 9) * 0.14));
+  const isBand = (y, top) => look.band && y >= top && y <= top + 2;
 
-  // Head side, 16x16, with u = 0 at the front of the face.
-  paint(R.headSide, (x, y) => {
-    let c = skinAt(x, y);
-    if (x <= 1) c = mul(c, 1.05);
-    // Ear.
-    if (x >= 7 && x <= 9 && y >= 6 && y <= 10) c = mul(c, (x === 7 || y === 10) ? 0.72 : 0.9);
-    if (look.beard && y >= 8 && x <= 8) c = hairAt(x, y);
-    if (style === 'short' && (y <= 4 || (x >= 11 && y <= 11) || (x >= 4 && x <= 5 && y <= 7))) c = hairAt(x, y);
-    if (style === 'long' && (y <= 4 || x >= 3)) c = hairAt(x, y);
-    if (style === 'bald' && x >= 10 && y >= 3 && y <= 7) c = hairAt(x, y); // a fringe round the back
-    if (y === 15) c = mul(c, 0.8);
-    if (look.band && (y === 3 || y === 4)) c = bandAt(x, y);
-    return c;
-  });
+  if (look.hood) {
+    // Hood: a rim of cloth round a deep shadow, a gaunt face half lost in it.
+    paint(R.face, (x, y) => {
+      if (x <= 3 || x >= 28 || y <= 3) {
+        if (isBand(y, 4) || (y <= 3 && isBand(y + 3, 4))) return bandAt(x, y, 1);
+        return mul(grime(wool, x, y), x <= 1 || x >= 30 || y <= 1 ? 0.8 : 1.1);
+      }
+      const light = Math.max(0, Math.min(1, (y - 6) / 14));
+      let c = [20, 18, 16];
+      if (x >= 7 && x <= 24 && y >= 11) {
+        c = mul(skin, 0.3 + light * 0.75);
+        if (x <= 8 || x >= 23) c = mul(c, 0.7);
+        if (y === 15 && ((x >= 9 && x <= 13) || (x >= 18 && x <= 22))) c = mul(c, 0.4);
+        if (y === 16 && ((x >= 10 && x <= 13) || (x >= 18 && x <= 21))) c = [12, 10, 10];
+        if (y === 16 && (x === 12 || x === 19)) c = mixc(eyes, [200, 190, 160], 0.5);
+        if (y >= 18 && y <= 22 && (x === 9 || x === 22)) c = mul(c, 0.7);
+        if (y >= 17 && y <= 21 && x === 16) c = mul(c, 1.15);
+        if (y === 22 && (x === 15 || x === 17)) c = mul(c, 0.6);
+        if (look.scar && x >= 19 && x <= 20 && y >= 17 && y <= 24 && (x + y) % 2) c = mixc(c, [120, 60, 50], 0.5);
+        if (y >= 23) c = mixc(c, mul(hair, 0.9), look.beard ? 0.7 : 0.3 + hash(x, y, 7) * 0.3);
+        if (y === 25 && x >= 13 && x <= 19) c = [46, 30, 28];
+      }
+      return c;
+    });
+    paint(R.headSide, (x, y) => {
+      if (isBand(y, 4)) return bandAt(x, y, 4);
+      const c = grime(wool, x, y, 1);
+      return (x + (y >> 2)) % 9 === 0 ? mul(c, 0.8) : c;
+    });
+    paint(R.headBack, (x, y) => {
+      if (isBand(y, 4) || (look.band && y > 6 && y < 14 && (x === 15 || x === 16))) return bandAt(x, y, 4);
+      const c = grime(wool, x, y, 2);
+      return x === 15 ? mul(c, 0.75) : c;
+    });
+    paint(R.hairTop, (x, y) => grime(wool, x, y, 3));
+  } else {
+    // Bare head, 32x32: shaded sides, brows, eyes, nose, mouth, stubble or
+    // a beard, and the hairline for the hair style.
+    paint(R.face, (x, y) => {
+      let c = skinAt(x, y);
+      if (x <= 2 || x >= 29) c = mul(c, 0.8);
+      else if (x <= 5 || x >= 26) c = mul(c, 0.9);
+      if (y >= 30) c = mul(c, 0.78);
+      if (y >= 16 && y <= 24 && (x === 6 || x === 25)) c = mul(c, 0.92);           // cheekbones
+      if (y === 11 && ((x >= 6 && x <= 12) || (x >= 19 && x <= 25))) c = mul(hair, 0.8);
+      if (y === 10 && ((x >= 7 && x <= 11) || (x >= 20 && x <= 24))) c = mul(hair, 0.9);
+      if (y === 12 && ((x >= 6 && x <= 12) || (x >= 19 && x <= 25))) c = mul(c, 0.78);
+      if (y === 13 && ((x >= 7 && x <= 11) || (x >= 20 && x <= 24))) c = mul(c, 0.55);
+      if ((y === 14 || y === 15) && ((x >= 7 && x <= 11) || (x >= 20 && x <= 24))) {
+        c = [200, 192, 178];
+        if (x === 9 || x === 10 || x === 21 || x === 22) c = y === 14 ? mul(eyes, 0.7) : eyes;
+      }
+      if (y === 16 && ((x >= 7 && x <= 11) || (x >= 20 && x <= 24))) c = mul(c, 0.86); // tired eyes
+      if (y >= 13 && y <= 20 && x === 16) c = mul(c, 1.07);                            // nose ridge
+      if (y >= 14 && y <= 20 && x === 14) c = mul(c, 0.86);
+      if (y === 21 && (x === 14 || x === 17)) c = mul(c, 0.62);
+      if (y === 22 && x >= 14 && x <= 17) c = mul(c, 0.88);
+      if ((y >= 23 && x >= 5 && x <= 26) || (y >= 18 && (x <= 6 || x >= 25))) c = stubble(c, x, y);
+      if (look.beard && ((y >= 22 && !(y === 25 && x >= 12 && x <= 19)) || ((x <= 6 || x >= 25) && y >= 14))) c = hairAt(x, y);
+      if (y === 25 && x >= 12 && x <= 19) c = [skin[0] * 0.66, skin[1] * 0.44, skin[2] * 0.42];
+      if (y === 26 && x >= 13 && x <= 18 && !look.beard) c = [skin[0] * 0.8, skin[1] * 0.58, skin[2] * 0.54];
+      if (look.scar && x >= 22 && x <= 23 && y >= 9 && y <= 20 && (x + y) % 2) c = mixc(c, [130, 64, 54], 0.55);
+      // Hairline.
+      if (style === 'short' && (y <= 4 || (y <= 6 && (x <= 4 || x >= 27)) || (y === 5 && x >= 18 && x <= 25))) c = hairAt(x, y);
+      if (style === 'long' && (y <= 5 || x <= 2 || x >= 29)) c = hairAt(x, y);
+      if (style === 'bald' && y <= 1) c = mul(c, 0.9);
+      if (isBand(y, 6)) c = bandAt(x, y, 6);
+      return c;
+    });
+    // Head side, 32x32, with u = 0 at the front of the face.
+    paint(R.headSide, (x, y) => {
+      let c = skinAt(x, y);
+      if (x <= 2) c = mul(c, 1.04);
+      if (x >= 15 && x <= 19 && y >= 12 && y <= 21) c = mul(c, x === 15 || y === 21 ? 0.7 : x === 19 ? 0.82 : 0.92); // ear
+      if (y >= 18 && x <= 12) c = stubble(c, x, y);
+      if (look.beard && y >= 14 && x <= 14) c = hairAt(x, y);
+      if (y >= 29 && x <= 18) c = mul(c, 0.82);
+      if (style === 'short' && (y <= 7 || (x >= 20 && y <= 25) || (x >= 11 && x <= 14 && y <= 16))) c = hairAt(x, y);
+      if (style === 'long' && (y <= 7 || x >= 6)) c = hairAt(x, y);
+      if (style === 'bald' && x >= 19 && y >= 8 && y <= 16) c = hairAt(x, y);
+      if (isBand(y, 6)) c = bandAt(x, y, 6);
+      return c;
+    });
+    paint(R.headBack, (x, y) => {
+      let c = hairAt(x, y);
+      if (style === 'short' && y >= 26) c = mul(skinAt(x, y), y === 26 ? 0.75 : 0.9);
+      if (style === 'bald' && (y < 8 || y > 16)) c = skinAt(x, y);
+      if (isBand(y, 6) || (look.band && y > 8 && y < 16 && (x === 15 || x === 16))) c = bandAt(x, y, 6);
+      return c;
+    });
+    paint(R.hairTop, (x, y) => (style === 'bald' ? mul(skinAt(x, y), 1.05) : x === 20 ? mul(hairAt(x, y), 0.7) : hairAt(x, y)));
+  }
+  paint(R.hair, (x, y) => hairAt(x, y));
+  paint(R.skin, (x, y) => skinAt(x, y));
 
-  paint(R.headBack, (x, y) => {
-    let c = hairAt(x, y);
-    if (style === 'short' && y >= 13) c = skinAt(x, y);
-    if (style === 'bald' && (y < 3 || y > 7)) c = skinAt(x, y);
-    if (y === 15) c = mul(c, 0.8);
-    // Band round the back, with the knot's tails hanging down the middle.
-    if (look.band && (y === 3 || y === 4 || (y > 4 && y < 9 && (x === 7 || x === 8)))) c = bandAt(x, y);
-    return c;
-  });
-
-  paint(R.hairTop, (x, y) => (style === 'bald' ? mul(skinAt(x, y), 1.05) : hairAt(x, y)));
-
-  // Torso front: tunic with a neckline, belt and buckle, and trimmed hem.
-  const neck = (x, y) => (y === 0 && x >= 5 && x <= 10) || (y === 1 && x >= 6 && x <= 9) || (y === 2 && x >= 7 && x <= 8);
+  // Torso: mail, a tabard down the middle with a faded sigil, a belt, and
+  // a baldric across the chest. Backpack straps if there's a pack.
   const torso = (front) => (x, y, w) => {
-    if (front && neck(x, y)) return mul(skinAt(x, y), 0.9);
-    if (front && neck(x, y - 1)) return cloth(trim, x, y, 1);
-    let c = cloth(shirt, x, y);
-    if (y >= 20 && y <= 21) {
-      c = cloth(belt, x, y, 2);
-      if (front && x >= 7 && x <= 8) c = [176, 148, 72];   // buckle
+    let c = look.jerkin ? grime(leather, x, y, 15) : mail(x, y);
+    if (look.jerkin && (x % 6 === 0) && y > 4) c = mul(c, 0.82);          // quilting
+    if (x >= 8 && x <= 23 && y >= 6) {
+      c = grime(tabard, x, y, 4);
+      if (x === 8 || x === 23) c = mul(c, 0.7);
+      const d = Math.abs(x - 15.5) + Math.abs(y - 20);
+      if (front && d < 5 && d > 3) c = grime(look.sigil, x, y, 5);
     }
-    if (y === 23) c = cloth(trim, x, y, 1);
-    if (y > 12 && y < 20 && (x === 4 || x === w - 5)) c = mul(c, 0.85); // folds
-    if (y === 0 && !front) c = mul(c, 0.9);
-    // Backpack straps run over the shoulders and down the chest.
-    if (look.pack && front && y < 20 && (x === 3 || x === 12)) c = cloth(look.strap, x, y, 6);
+    if (y >= 35 && y <= 38) { c = grime(leather, x, y, 6); if (front && x >= 14 && x <= 17) c = metal(x, y, 1); }
+    if (front && !look.pack && Math.abs((x - 4) - (y - 2) * 0.8) < 1.6 && y < 35) c = grime(leather, x, y, 7);
+    if (look.pack && front && y < 35 && (x === 4 || x === 5 || x === 26 || x === 27)) c = grime(look.strap, x, y, 7);
+    if (x <= 1 || x >= w - 2) c = mul(c, 0.8);
     return c;
   };
   paint(R.torsoFront, torso(true));
   paint(R.torsoBack, torso(false));
-  paint(R.torsoSide, (x, y, w) => {
-    let c = cloth(shirt, x, y);
-    if (y >= 20 && y <= 21) c = cloth(belt, x, y, 2);
-    if (y === 23) c = cloth(trim, x, y, 1);
+  paint(R.torsoSide, (x, y) => (y >= 35 && y <= 38 ? grime(leather, x, y, 6) : look.jerkin ? grime(leather, x, y, 15) : mail(x, y, 1)));
+  paint(R.plate, (x, y) => metal(x, y));
+  paint(R.mail, (x, y) => (look.jerkin ? grime(leather, x, y, 15) : mail(x, y, 2)));
+  paint(R.leather, (x, y) => grime(leather, x, y, 8));
+  paint(R.pauldron, (x, y) => {
+    let c = metal(x, y, 3);
+    if (y === 0) c = mul(c, 1.3);
+    if (y === 15 || x === 0 || x === 15) c = mul(c, 0.6);
+    if ((x === 3 || x === 12) && y === 3) c = [170, 160, 140];               // rivets
     return c;
   });
-
-  paint(R.shirt, (x, y) => cloth(shirt, x, y));
-  paint(R.skin, (x, y) => skinAt(x, y));
-  paint(R.pants, (x, y) => cloth(pants, x, y, 4));
-  // Forearm: sleeve with a cuff, then the hand.
-  paint(R.forearm, (x, y) => {
-    if (y < 9) return cloth(shirt, x, y);
-    if (y === 9) return cloth(trim, x, y, 1);
-    const c = skinAt(x, y);
-    return y === 15 ? mul(c, 0.8) : y === 10 ? mul(c, 0.88) : c;
+  paint(R.sleeve, (x, y) => (look.jerkin ? mul(grime(leather, x, y, 16), x === 8 ? 0.8 : 1) : mail(x, y, 4)));
+  // Forearm: plate gauntlet with lames if armoured, else a laced bracer.
+  paint(R.fore, (x, y) => {
+    if (look.armor) {
+      let c = metal(x, y, 5);
+      if (y % 7 === 0) c = mul(c, 0.6);
+      if (y % 7 === 1) c = mul(c, 1.2);
+      return c;
+    }
+    if (y < 8) return look.jerkin ? grime(leather, x, y, 16) : mail(x, y, 4);
+    let c = grime(mul(leather, 0.8), x, y, 9);
+    if (y === 8 || y === 31) c = mul(c, 0.6);
+    if ((x === 7 || x === 8) && y % 4 === 2) c = [150, 130, 96];             // lacing
+    return c;
   });
-  paint(R.shoe, (x, y) => {
-    const c = cloth(shoes, x, y, 5);
-    return y === 7 ? mul(c, 0.55) : c;
+  paint(R.hand, (x, y) => {
+    let c = grime(mul(leather, 0.75), x, y, 10);
+    if (y === 4 && x % 4 === 1) c = mul(c, 0.75);                           // knuckles
+    return y >= 14 ? mul(c, 0.75) : c;
   });
-  // Pelvis: the bottom of the tunic over the trousers.
-  const pelvis = (x, y) => (y < 3 ? cloth(shirt, x, y) : y === 3 ? cloth(trim, x, y, 1) : cloth(pants, x, y, 4));
-  paint(R.pelvisFront, pelvis);
-  paint(R.pelvisSide, pelvis);
-  paint(R.thigh, (x, y) => {
-    const c = cloth(pants, x, y, 4);
-    return y === 15 ? mul(c, 0.85) : c;
-  });
-  // Shin: trousers tucked into boots.
+  paint(R.boot, (x, y) => { const c = grime(boots, x, y, 10); return y >= 13 ? mul(c, 0.6) : y === 0 ? mul(c, 1.2) : c; });
+  // Shin: plate greave, or the top of a tall boot.
   paint(R.shin, (x, y) => {
-    if (y < 8) return cloth(pants, x, y, 4);
-    const c = cloth(shoes, x, y, 5);
-    return y === 8 ? mul(c, 1.2) : c;
+    if (look.armor && y < 20) {
+      let c = metal(x, y, 6);
+      if (x === 7 || x === 8) c = mul(c, 1.2);
+      if (y === 0 || y === 19) c = mul(c, 0.6);
+      return c;
+    }
+    if (!look.armor && y < 10) return grime(trousers, x, y, 12);
+    let c = grime(boots, x, y, 10);
+    if (y === (look.armor ? 20 : 10)) c = mul(c, 1.3);
+    return c;
   });
+  // Pelvis: the tabard hanging down the front and back, ragged at the
+  // hem, mail at the sides.
+  const pelvis = (x, y) => {
+    if (x >= 8 && x <= 23) {
+      const c = grime(tabard, x, y, 4);
+      return y >= 13 && hash(x, 0, seed + 11) > 0.5 ? mul(c, 0.4) : c;
+    }
+    return look.jerkin ? grime(leather, x, y, 15) : mail(x, y, 7);
+  };
+  paint(R.pelvisFront, pelvis);
+  paint(R.pelvisSide, (x, y) => (look.jerkin ? grime(leather, x, y, 15) : mail(x, y, 7)));
+  paint(R.thigh, (x, y) => { const c = grime(trousers, x, y, 12); return x === 0 || x === 15 ? mul(c, 0.85) : c; });
+  paint(R.wool, (x, y) => grime(wool, x, y, 3));
+  // Cloak: heavy wool with folds, worn ragged at the hem (black = torn away;
+  // the hem strips are cut to different lengths too).
+  const cloak = (x, y, h, s) => {
+    let c = grime(wool, x, y, s);
+    if (x % 8 === 0) c = mul(c, 0.75);
+    if (x % 8 === 4) c = mul(c, 1.1);
+    const tear = h - 1 - Math.floor(hash(x, 0, seed + s + 20) * 5);
+    if (y > tear) return mul(wool, 0.25);
+    if (y > tear - 3) c = mul(c, 0.7);
+    return c;
+  };
+  paint(R.cloak, (x, y, w, h) => cloak(x, y, h, 13));
+  paint(R.cloakSide, (x, y, w, h) => cloak(x, y, h, 14));
 
   if (look.pack) {
-    // Leather pack: a flap with a stitched edge and a brass clasp, the body
-    // below it, and a dark seam round the sides.
-    const leather = look.strap;
+    // Leather pack: a flap with a stitched edge and a brass clasp.
+    const lth = look.strap;
     paint(R.pack, (x, y, w, h) => {
-      let c = cloth(leather, x, y, 7);
+      let c = grime(lth, x, y, 17);
       if (x === 0 || x === w - 1 || y === h - 1) c = mul(c, 0.7);
-      if (y <= 6) c = mul(c, 1.12);                        // flap catches the light
-      if (y === 7) c = mul(c, 0.6);                        // flap shadow
-      if (y === 6 && x >= 2 && x <= w - 3 && (x & 1)) c = mul(c, 0.8); // stitching
-      if (y >= 5 && y <= 8 && x >= 7 && x <= 8) c = [182, 152, 76];    // clasp
-      if (y === 12 && x >= 3 && x <= 12) c = mul(c, 0.82); // pocket seam
+      if (y <= 6) c = mul(c, 1.12);
+      if (y === 7) c = mul(c, 0.6);
+      if (y === 6 && x >= 2 && x <= w - 3 && (x & 1)) c = mul(c, 0.8);
+      if (y >= 5 && y <= 8 && x >= 7 && x <= 8) c = [150, 126, 70];
+      if (y === 12 && x >= 3 && x <= 12) c = mul(c, 0.82);
       return c;
     });
-    paint(R.packSide, (x, y, w) => {
-      const c = cloth(leather, x, y, 7);
-      return x === 0 || x === w - 1 ? mul(c, 0.75) : c;
-    });
+    paint(R.packSide, (x, y, w) => { const c = grime(lth, x, y, 17); return x === 0 || x === w - 1 ? mul(c, 0.75) : c; });
   }
 
   return tex;
@@ -212,14 +319,14 @@ export function characterTexture(look) {
 // --- Geometry ------------------------------------------------------------
 
 // Add a box to `m`, tapered so the top can be a different size from the
-// bottom. It spans y0..y1 around the part's joint, centred on x = 0 and
+// bottom. It spans y0..y1 around the part's joint, centred on x = xOff and
 // z = zOff. `faces` maps front/back/left/right/top/bottom to atlas regions
-// (left is the character's left, +X).
-function partBox(m, { w, d, wt = w, dt = d, y0, y1, z = 0 }, faces) {
+// (left is the character's left, +X); a missing face isn't built.
+function partBox(m, { w, d, wt = w, dt = d, y0, y1, x = 0, z = 0 }, faces) {
   // Corner from signs: sx, sz in {-1, 1}; sy picks bottom (-1) or top (+1).
   const P = (sx, sy, sz) => {
     const hw = (sy > 0 ? wt : w) / 2, hd = (sy > 0 ? dt : d) / 2;
-    return [sx * hw, sy > 0 ? y1 : y0, z + sz * hd];
+    return [x + sx * hw, sy > 0 ? y1 : y0, z + sz * hd];
   };
   const quads = {
     front: [[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]],
@@ -234,6 +341,7 @@ function partBox(m, { w, d, wt = w, dt = d, y0, y1, z = 0 }, faces) {
   // neighbouring region when the interpolated UV lands on an edge.
   const st = [[0, 1], [1, 1], [1, 0], [0, 0]];
   for (const [name, rect] of Object.entries(faces)) {
+    if (!rect) continue;
     const [rx, ry, rw, rh, flip] = rect;
     const idx = quads[name].map((c, i) => {
       const p = P(...c);
@@ -247,53 +355,83 @@ function partBox(m, { w, d, wt = w, dt = d, y0, y1, z = 0 }, faces) {
 }
 
 // Same region on all four sides, with separate top and bottom.
-const sides = (side, top, bottom) => ({
+const sides = (side, top, bottom = top) => ({
   front: side, back: side, left: side, right: mirror(side), top, bottom,
 });
 
-// Body plan in metres for a character about 1.75 m tall. Each part has a
+// Cloak hem: each strip of the cloak ends at its own length.
+const HEM = [-0.5, -0.6, -0.46, -0.64, -0.54];
+
+// Body plan in metres for a character about 1.8 m tall. Each part has a
 // parent, a joint position relative to the parent's joint, and its boxes.
+// The joints sit where they always have, so the poses, weapons and cameras
+// all still line up.
 function bodyPlan(look) {
+  const head = look.hood
+    ? [
+      [{ w: 0.1, d: 0.11, y0: -0.01, y1: 0.08 }, sides(R.skin, R.skin)],
+      [{ w: 0.25, d: 0.28, wt: 0.21, dt: 0.25, y0: 0.02, y1: 0.33, z: -0.01 },
+        { front: R.face, back: R.headBack, left: R.headSide, right: mirror(R.headSide), top: R.hairTop, bottom: R.wool }],
+      // The hood's peak.
+      [{ w: 0.12, d: 0.12, wt: 0.02, dt: 0.04, y0: 0.32, y1: 0.39, z: -0.07 }, sides(R.wool, R.wool)],
+    ]
+    : [
+      [{ w: 0.1, d: 0.11, y0: -0.01, y1: 0.08 }, sides(R.skin, R.skin)],
+      // Skull, narrower at the jaw; a nose that sticks out; ears.
+      [{ w: 0.165, d: 0.2, wt: 0.2, dt: 0.23, y0: 0.06, y1: 0.3, z: 0.01 },
+        { front: R.face, back: R.headBack, left: R.headSide, right: mirror(R.headSide), top: R.hairTop, bottom: R.skin }],
+      [{ w: 0.035, d: 0.04, wt: 0.025, dt: 0.02, y0: 0.14, y1: 0.195, z: 0.13 }, sides(R.skin, R.skin)],
+      ...[-1, 1].map((ex) => [{ w: 0.02, d: 0.05, y0: 0.14, y1: 0.2, x: ex * 0.1, z: -0.005 }, sides(R.skin, R.skin)]),
+      // Hair has some volume: a cap over the top and a layer down the back.
+      ...(look.hairStyle === 'bald' ? [] : [
+        [{ w: 0.214, d: 0.244, wt: 0.2, dt: 0.23, y0: 0.26, y1: 0.325 }, sides(R.hair, R.hairTop, R.hair)],
+        [{ w: 0.2, d: 0.04, wt: 0.21, dt: 0.05, y0: look.hairStyle === 'long' ? -0.06 : 0.09, y1: 0.29, z: -0.11 }, sides(R.hair, R.hair)],
+      ]),
+    ];
   return [
-    { name: 'hips', parent: null, at: [0, 0.9, 0], boxes: [
-      [{ w: 0.32, d: 0.19, wt: 0.3, dt: 0.18, y0: -0.13, y1: 0.04 },
-        { front: R.pelvisFront, back: R.pelvisFront, left: R.pelvisSide, right: mirror(R.pelvisSide), top: R.shirt, bottom: R.pants }],
+    { name: 'hips', parent: null, at: [0, 0.92, 0], boxes: [
+      // Tabard skirt over the top of the thighs.
+      [{ w: 0.35, d: 0.23, wt: 0.33, dt: 0.21, y0: -0.2, y1: 0.04 },
+        { front: R.pelvisFront, back: R.pelvisFront, left: R.pelvisSide, right: mirror(R.pelvisSide), top: R.mail, bottom: R.leather }],
     ] },
     { name: 'torso', parent: 'hips', at: [0, 0.04, 0], boxes: [
-      [{ w: 0.3, d: 0.18, wt: 0.4, dt: 0.21, y0: 0, y1: 0.5 },
-        { front: R.torsoFront, back: R.torsoBack, left: R.torsoSide, right: mirror(R.torsoSide), top: R.shirt, bottom: R.shirt }],
-      // Optional backpack strapped to the back.
+      [{ w: 0.31, d: 0.2, wt: 0.42, dt: 0.23, y0: 0, y1: 0.5 },
+        { front: R.torsoFront, back: R.torsoBack, left: R.torsoSide, right: mirror(R.torsoSide), top: R.mail, bottom: R.mail }],
+      // Cloak: a mantle round the shoulders and five ragged strips.
+      ...(look.cloak ? [
+        [{ w: 0.48, d: 0.31, wt: 0.3, dt: 0.26, y0: 0.35, y1: 0.53, z: -0.01 }, sides(R.wool, R.wool, R.cloakSide)],
+        ...HEM.map((y0, i) => [{ w: 0.09, d: 0.03, y0, y1: 0.42, x: -0.18 + i * 0.09, z: -0.145 },
+          { back: [R.cloak[0] + i * 6, R.cloak[1], 6, R.cloak[3]], front: R.cloakSide, left: R.cloakSide, right: R.cloakSide }]),
+      ] : []),
       ...(look.pack
-        ? [[{ w: 0.28, d: 0.13, wt: 0.25, dt: 0.11, y0: 0.1, y1: 0.45, z: -0.155 },
+        ? [[{ w: 0.28, d: 0.13, wt: 0.25, dt: 0.11, y0: 0.1, y1: 0.45, z: -0.16 },
           { front: R.packSide, back: R.pack, left: R.packSide, right: R.packSide, top: R.packSide, bottom: R.packSide }]]
         : []),
     ] },
-    { name: 'head', parent: 'torso', at: [0, 0.5, 0], boxes: [
-      [{ w: 0.1, d: 0.1, y0: -0.01, y1: 0.06 }, sides(R.skin, R.skin, R.skin)],
-      [{ w: 0.21, d: 0.23, wt: 0.22, dt: 0.24, y0: 0.05, y1: 0.31, z: 0.01 },
-        { front: R.face, back: R.headBack, left: R.headSide, right: mirror(R.headSide), top: R.hairTop, bottom: R.skin }],
-      // Long hair hangs down the back of the neck.
-      ...(look.hairStyle === 'long'
-        ? [[{ w: 0.2, d: 0.05, wt: 0.22, dt: 0.06, y0: -0.1, y1: 0.2, z: -0.12 }, sides(R.hairTop, R.hairTop, R.hairTop)]]
-        : []),
-    ] },
+    { name: 'head', parent: 'torso', at: [0, 0.5, 0], boxes: head },
     ...['L', 'R'].flatMap((s) => {
       const x = s === 'L' ? 1 : -1;
       return [
         { name: 'arm' + s, parent: 'torso', at: [x * 0.255, 0.45, 0], boxes: [
-          [{ w: 0.11, d: 0.12, wt: 0.12, dt: 0.13, y0: -0.3, y1: 0.05 }, sides(R.shirt, R.shirt, R.shirt)],
+          ...(look.armor ? [
+            [{ w: 0.18, d: 0.19, wt: 0.13, dt: 0.15, y0: -0.05, y1: 0.08, x: x * 0.012 }, sides(R.pauldron, R.plate, R.plate)],
+            [{ w: 0.16, d: 0.17, wt: 0.16, dt: 0.17, y0: -0.12, y1: -0.04, x: x * 0.012 }, sides(R.pauldron, R.plate, R.plate)],
+          ] : []),
+          [{ w: 0.105, d: 0.115, wt: 0.125, dt: 0.135, y0: -0.3, y1: 0.05 }, sides(R.sleeve, R.mail, R.mail)],
         ] },
         { name: 'fore' + s, parent: 'arm' + s, at: [0, -0.29, 0], boxes: [
-          [{ w: 0.085, d: 0.1, wt: 0.1, dt: 0.11, y0: -0.31, y1: 0.02 }, sides(R.forearm, R.shirt, R.skin)],
+          [{ w: 0.09, d: 0.1, wt: 0.11, dt: 0.12, y0: -0.24, y1: 0.02 }, sides(R.fore, R.mail, R.leather)],
+          // Gloved hand.
+          [{ w: 0.075, d: 0.1, wt: 0.085, dt: 0.1, y0: -0.34, y1: -0.23, z: 0.005 }, sides(R.hand, R.hand, R.hand)],
         ] },
-        { name: 'thigh' + s, parent: 'hips', at: [x * 0.09, -0.06, 0], boxes: [
-          [{ w: 0.12, d: 0.13, wt: 0.15, dt: 0.16, y0: -0.42, y1: 0.03 }, sides(R.thigh, R.pants, R.pants)],
+        { name: 'thigh' + s, parent: 'hips', at: [x * 0.095, -0.06, 0], boxes: [
+          [{ w: 0.13, d: 0.14, wt: 0.16, dt: 0.17, y0: -0.42, y1: 0.03 }, sides(R.thigh, R.leather, R.leather)],
         ] },
-        { name: 'shin' + s, parent: 'thigh' + s, at: [0, -0.4, 0], boxes: [
-          [{ w: 0.11, d: 0.12, wt: 0.12, dt: 0.13, y0: -0.4, y1: 0.03 }, sides(R.shin, R.pants, R.shoe)],
+        { name: 'shin' + s, parent: 'thigh' + s, at: [0, -0.41, 0], boxes: [
+          [{ w: 0.115, d: 0.13, wt: 0.13, dt: 0.15, y0: -0.41, y1: 0.03 }, sides(R.shin, R.leather, R.boot)],
         ] },
-        { name: 'foot' + s, parent: 'shin' + s, at: [0, -0.4, 0], boxes: [
-          [{ w: 0.12, d: 0.24, wt: 0.11, dt: 0.2, y0: -0.04, y1: 0.05, z: 0.05 }, sides(R.shoe, R.shoe, R.shoe)],
+        { name: 'foot' + s, parent: 'shin' + s, at: [0, -0.41, 0], boxes: [
+          [{ w: 0.12, d: 0.26, wt: 0.11, dt: 0.2, y0: -0.04, y1: 0.06, z: 0.05 }, sides(R.boot, R.boot, R.boot)],
         ] },
       ];
     }),
@@ -304,7 +442,7 @@ function bodyPlan(look) {
 
 export class Character {
   // `look`: palette + hair style (see characterTexture); `scale` stretches the
-  // whole body (1 = about 1.75 m).
+  // whole body (1 = about 1.8 m).
   constructor(look, scale = 1) {
     this.texture = characterTexture(look);
     this.parts = [];
@@ -598,25 +736,30 @@ function keyPose(keys, t) {
   };
 }
 
-// A few neutral looks, so the cast doesn't all match. Colours are muted,
-// dyed-cloth tones that sit well in the grey-green fog.
+// The cast's looks. Grim, muted colours that sit in the grey-green fog.
+//   hood / cloak / armor (pauldrons, gauntlets, greaves) / jerkin (quilted
+//   leather instead of mail) switch pieces of gear on; hairStyle is
+//   'short', 'long' or 'bald'; `band` is added by npc.js for temperament.
 export const LOOKS = [
-  { seed: 1, hairStyle: 'short', beard: false, eyes: [52, 40, 30],
-    skin: [196, 150, 118], hair: [58, 40, 28], shirt: [128, 54, 44], trim: [184, 160, 104],
-    pants: [74, 64, 52], shoes: [62, 44, 30], belt: [48, 34, 24] },
-  { seed: 2, hairStyle: 'long', beard: false, eyes: [44, 70, 76],
-    skin: [222, 182, 150], hair: [170, 132, 70], shirt: [76, 98, 70], trim: [150, 140, 100],
-    pants: [92, 84, 70], shoes: [70, 50, 34], belt: [60, 42, 28] },
-  { seed: 3, hairStyle: 'bald', beard: true, eyes: [40, 32, 26],
-    skin: [150, 102, 74], hair: [120, 118, 112], shirt: [70, 80, 112], trim: [120, 112, 96],
-    pants: [60, 56, 52], shoes: [50, 38, 28], belt: [80, 56, 34] },
+  // Hooded veteran: mail, rusty plate and a ragged cloak.
+  { seed: 1, hood: true, cloak: true, armor: true, scar: true, hairStyle: 'short', beard: false, eyes: [70, 66, 50],
+    skin: [158, 136, 116], hair: [74, 70, 64], tabard: [86, 38, 32], sigil: [150, 140, 110],
+    leather: [72, 52, 36], trousers: [58, 48, 40], boots: [40, 32, 26], wool: [52, 50, 44] },
+  // Wanderer: long hair, quilted leather jerkin, cloak, no plate.
+  { seed: 2, jerkin: true, cloak: true, hairStyle: 'long', beard: false, eyes: [44, 70, 76],
+    skin: [200, 164, 134], hair: [96, 74, 48], tabard: [50, 62, 44], sigil: [130, 120, 90],
+    leather: [84, 62, 42], trousers: [62, 56, 48], boots: [46, 36, 28], wool: [62, 56, 46] },
+  // Bald, bearded man-at-arms in mail and plate.
+  { seed: 3, armor: true, hairStyle: 'bald', beard: true, eyes: [40, 32, 26],
+    skin: [150, 104, 78], hair: [108, 104, 98], tabard: [56, 62, 80], sigil: [140, 132, 100],
+    leather: [66, 48, 34], trousers: [56, 52, 50], boots: [40, 32, 26], wool: [48, 46, 44] },
 ];
 
-// The player: a traveller in a deep teal tunic with mustard trim and a
-// leather backpack, so you can tell yourself apart from the locals at a
-// glance (and the pack gives a clear shape from behind in third person).
+// The player: mail and plate under a deep teal tabard with a mustard sigil,
+// bareheaded, with a leather backpack, so you can tell yourself apart from
+// the locals at a glance (and the pack gives a clear shape from behind).
 export const PLAYER_LOOK = {
-  seed: 7, hairStyle: 'short', beard: false, eyes: [38, 60, 70], pack: true,
-  skin: [208, 164, 128], hair: [34, 28, 26], shirt: [42, 96, 104], trim: [204, 160, 62],
-  pants: [66, 60, 56], shoes: [48, 36, 28], belt: [56, 38, 26], strap: [118, 78, 46],
+  seed: 7, armor: true, pack: true, hairStyle: 'short', beard: false, eyes: [64, 80, 66],
+  skin: [204, 158, 126], hair: [44, 34, 28], tabard: [34, 80, 86], sigil: [196, 154, 62],
+  leather: [72, 52, 36], trousers: [54, 52, 56], boots: [44, 34, 26], wool: [50, 48, 44], strap: [100, 68, 42],
 };
