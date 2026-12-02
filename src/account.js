@@ -10,7 +10,7 @@ const KEY = 'w3dg.session';
 
 export const API = new URLSearchParams(location.search).get('server') || LOBBY_URL.replace(/^ws/, 'http');
 
-export const account = { token: null, username: null, email: null };
+export const account = { token: null, username: null, email: null, role: null };
 
 // Same rules as the server (so mistakes show before sending).
 export const USERNAME = /^[a-z0-9_-]{3,16}$/;
@@ -38,11 +38,12 @@ function keep(r) {
   account.token = r.token;
   account.username = r.username;
   account.email = r.email;
+  account.role = r.role ?? 'player';
   try { localStorage.setItem(KEY, r.token); } catch { /* only for this visit */ }
 }
 
 function forget() {
-  account.token = account.username = account.email = null;
+  account.token = account.username = account.email = account.role = null;
   try { localStorage.removeItem(KEY); } catch { /* fine */ }
 }
 
@@ -81,5 +82,6 @@ export async function resume() {
   account.token = token;
   account.username = r.username;
   account.email = r.email;
+  account.role = r.role ?? 'player';
   return 'ok';
 }

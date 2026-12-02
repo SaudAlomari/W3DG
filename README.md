@@ -29,6 +29,10 @@ Worker as the lobby (`server/accounts.js`). Passwords are stored only as
 salted PBKDF2-SHA256 hashes; logins are random session tokens. There is no
 email check yet. Characters and saves are still kept in the browser.
 
+Roles: every account is a player, except the very first account ever
+registered, which the server makes admin (once; shown as ADMIN next to the
+username). Nobody can ask for admin through the API.
+
 ## Title menu and saves
 
 The game opens on a title menu over the courtyard:

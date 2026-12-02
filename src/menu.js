@@ -783,7 +783,10 @@ export class Menu {
     }
     if (['characters', 'character', 'name', 'delete'].includes(this.page)) {
       text(renderer, `PLAYER ID: ${this.hooks.myId()}`, W - 4, 4, 1, C.dim, { align: 'right' });
-      if (auth.account.username) text(renderer, auth.account.username, 4, 4, 1, C.dim);
+      if (auth.account.username) {
+        text(renderer, auth.account.username, 4, 4, 1, C.dim);
+        if (auth.account.role === 'admin') text(renderer, 'ADMIN', 4 + textWidth(auth.account.username + ' '), 4, 1, C.head);
+      }
     }
     this.items.forEach((it, i) => this.drawItem(renderer, it, i === this.focus));
     if (this.page === 'look') text(renderer, 'STARTS IN PLAIN CLOTHES', 92, 212, 1, C.dim, { align: 'center' });
