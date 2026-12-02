@@ -89,7 +89,6 @@ export class Player {
     this.padRun = false;    // gamepad sprint (L3)
     this.touchMove = null;  // on-screen stick, { fwd, side } (set by touch.js)
     this.touchRun = false;  // on-screen RUN button
-    this.tapWindow = null;  // rapid fire re-press window override (touch is slower than a mouse)
     this.lastWheel = 0;
     this.canvas = canvas;
     this.frozen = false;    // a menu is showing: no mouse capture, no weapon keys

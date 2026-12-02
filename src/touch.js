@@ -15,10 +15,12 @@
 //                   to aim (the button follows your thumb). Let go to shoot
 //                   the bow. Flame glove: let go and quickly press again to
 //                   start breathing fire; hold to keep going.
-//                   While aiming, an ✕ appears: drag onto it and let go to
+//                   The glove's button waits where you let go of it for
+//                   that 0.15 s, so the second press lands on it.
+//                   While aiming, an ✕ appears top right: drag onto it and let go to
 //                   cancel the shot.
-//     BLOCK         hold to block (same as right mouse)
-//     RUN           on / off
+//     BLOCK         hold to block (same as right mouse); drag it to look
+//     RUN           on / off (goes off when you let go of the stick)
 //     weapon name   next weapon
 //     VIEW          cycle views (same as V)
 //
@@ -30,7 +32,9 @@ const LOOK = 0.0065;       // radians per CSS pixel dragged on the look area
 const AIM_LOOK = 0.0045;   // finer while dragging the attack button to aim
 const MAX_PITCH = 1.45;    // same as the mouse limit in player.js
 const DEAD = 0.12;         // stick dead zone, as a share of its reach
-const TAP_WINDOW = 0.3;    // seconds to press ATTACK again for rapid fire (thumbs are slower than a mouse)
+const PARK = 150;          // ms a let-go ATTACK waits where it was dropped (rapid fire's re-press window, 0.15 s)
+
+const RIGHT_IN = 0.35;     // units the right-hand buttons sit in from the corner
 
 const SHORT = { sword: 'SWORD', bow: 'BOW', flameGlove: 'FLAME', fists: 'FISTS' };
 
@@ -70,10 +74,12 @@ export class Touch {
     this.runBtn = b('trun', 'RUN', 'right', 2.1, 2.1, 1);
     this.weapon = b('tweapon', '', 'right', 0.75, 2.35, 1);
     this.view = b('tview', 'VIEW', 'right', 0.75, 3.55, 1);
-    this.cancel = b('tcancel', '✕', 'right', 2.75, 2.75, 1.05);
+    this.cancel = b('tcancel', '✕', 'top-right', 0.75, 1.75, 1.05);
 
     this.stick = null;   // { x, y } where the finger on the stick landed
-    this.aim = null;     // { x0, y0, x, y } the finger on ATTACK: where it landed, where it is
+    this.aim = null;     // { x0, y0, x, y } the finger on ATTACK: where the button's home is under it, where it is
+    this.offset = [0, 0]; // how far ATTACK has been dragged from home (px)
+    this.parked = 0;     // timer that sends a dropped ATTACK home
 
     // Left half: the stick.
     this.finger(this.moveZone, {
@@ -104,27 +110,27 @@ export class Touch {
     this.finger(this.attack, {
       down: (t) => {
         if (this.aim) return false;
-        this.aim = { x0: t.clientX, y0: t.clientY, x: t.clientX, y: t.clientY };
+        // Pressed again while it waits where it was dropped: carry on from there.
+        clearTimeout(this.parked);
+        const [ox, oy] = this.offset;
+        this.aim = { x0: t.clientX - ox, y0: t.clientY - oy, x: t.clientX, y: t.clientY };
         this.attack.classList.add('held');
-        player.tapWindow = TAP_WINDOW;
         player.primaryDown();
       },
       move: (t) => {
         const a = this.aim;
         this.turn(t.clientX - a.x, t.clientY - a.y, AIM_LOOK);
         a.x = t.clientX; a.y = t.clientY;
-        // The button follows the thumb (a little way), so you can see
-        // you're dragging it, and the ✕ lights up while it's over it.
-        const dx = a.x - a.x0, dy = a.y - a.y0, reach = this.unit() * 3.2, d = Math.hypot(dx, dy);
-        const k = d > reach ? reach / d : 1;
-        this.attack.style.transform = `translate(${dx * k}px, ${dy * k}px)`;
+        // The button follows the thumb, so you can see you're dragging
+        // it, and the ✕ lights up while it's over it.
+        this.shift(a.x - a.x0, a.y - a.y0);
         this.cancel.classList.toggle('hot', this.overCancel(a));
       },
       up: (t, f, lost) => this.letGoAttack(lost || this.overCancel(this.aim)),
     });
 
-    // BLOCK: held.
-    this.hold(this.block, () => player.secondaryDown(), () => { player.secondary = false; });
+    // BLOCK: held, and dragging it looks around (like the look area).
+    this.hold(this.block, () => player.secondaryDown(), () => { player.secondary = false; }, true);
     // The rest are taps.
     this.hold(this.runBtn, () => { this.run = !this.run; });
     this.hold(this.weapon, () => player.switchWeapon(1));
@@ -206,14 +212,20 @@ export class Touch {
 
   // A button: lit while a finger is on it; down() when pressed, up() when
   // let go (one finger at a time).
-  hold(button, down, up = () => {}) {
+  // `look`: dragging the finger off it turns the camera.
+  hold(button, down, up = () => {}, look = false) {
     this.finger(button, {
-      down: () => {
+      down: (t, f) => {
         if (button.classList.contains('held')) return false;
         button.classList.add('held');
+        f.x = t.clientX; f.y = t.clientY;
         down();
       },
-      move: () => {},
+      move: (t, f) => {
+        if (!look) return;
+        this.turn(t.clientX - f.x, t.clientY - f.y, LOOK);
+        f.x = t.clientX; f.y = t.clientY;
+      },
       up: () => { button.classList.remove('held'); up(); },
     });
   }
@@ -231,8 +243,10 @@ export class Touch {
     this.player.touchMove = { fwd: -dy * k, side: dx * k };
   }
 
+  // Letting go of the stick stops you, and stops running too.
   letGoStick() {
     this.stick = null;
+    this.run = false;
     this.player.touchMove = null;
     this.base.classList.remove('held');
     this.base.style.left = this.base.style.top = '';
@@ -243,14 +257,24 @@ export class Touch {
     const p = this.player;
     this.aim = null;
     this.attack.classList.remove('held');
-    this.attack.style.transform = '';
     this.cancel.classList.remove('on', 'hot');
+    // Rapid fire is let go and press again quickly: the button waits where
+    // it was dropped for that long, so the second press lands on it.
+    // Otherwise (and after that) it goes straight home.
+    clearTimeout(this.parked);
+    if (!cancel && p.weapon.type === 'rapid' && this.shown) this.parked = setTimeout(() => this.shift(0, 0), PARK);
+    else this.shift(0, 0);
     if (cancel) {
       p.control.cancel(p);
       p.primaryUp(true);
     } else {
       p.primaryUp();
     }
+  }
+
+  shift(x, y) {
+    this.offset = [x, y];
+    this.attack.style.transform = x || y ? `translate(${x}px, ${y}px)` : '';
   }
 
   overCancel(a) {
@@ -269,6 +293,8 @@ export class Touch {
   // Let go of everything (a menu came up): quietly, so nothing fires.
   releaseAll() {
     for (const forget of this.areas) forget();
+    clearTimeout(this.parked);
+    this.shift(0, 0);
     this.player.touchRun = false;
   }
 
@@ -293,7 +319,13 @@ function place(e, corner, x, y, size) {
   if (corner === 'top-left') {
     e.style.left = `calc(var(--sl) + var(--u) * ${x - size / 2})`;
     e.style.top = `calc(var(--st) + var(--u) * ${y - size / 2})`;
+  } else if (corner === 'top-right') {
+    e.style.right = `calc(var(--sr) + var(--u) * ${x - size / 2})`;
+    e.style.top = `calc(var(--st) + var(--u) * ${y - size / 2})`;
   } else {
+    // The right-hand cluster sits a little in from the corner (easier to
+    // reach than right at the edge): `RIGHT_IN` units left and up.
+    x += RIGHT_IN; y += RIGHT_IN;
     e.style.right = `calc(var(--sr) + var(--u) * ${x - size / 2})`;
     e.style.bottom = `calc(var(--sb) + var(--u) * ${y - size / 2})`;
   }

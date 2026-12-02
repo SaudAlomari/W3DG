@@ -223,7 +223,7 @@ class RapidShot extends Control {
 
   down(p) {
     this.cancelled = false;
-    this.tapped = this.armed && this.sinceUp < (p.tapWindow ?? TAP_WINDOW) && !p.secondary && (p.stats?.can('mana') ?? true);
+    this.tapped = this.armed && this.sinceUp < TAP_WINDOW && !p.secondary && (p.stats?.can('mana') ?? true);
     this.armed = false;
     // Start right away (not next frame), so even a very quick click
     // counts as an aim that a re-press can follow.
