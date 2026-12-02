@@ -86,6 +86,9 @@ export class Stats {
 // Returns the damage actually taken.
 export function strike(target, hit) {
   if (!target.alive) return 0;
+  // Another player, in a world we run (see RemoteBody in main.js): their
+  // own browser works out the block and the damage.
+  if (target.remote) return target.remote(hit);
   const s = target.stats;
   let amount = hit.amount, blocked = false, broke = false;
   if (target.blocking) {

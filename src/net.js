@@ -18,11 +18,14 @@
 // world before letting them in.
 //
 // Game messages, once connected:
-//   joiner -> host   { t: 'me', s }            my pose, ~15 times a second
+//   joiner -> host   { t: 'me', s }            my pose, ~15 times a second;
+//                                              s.pz: 1 while I'm in the pause menu
 //   host -> joiner   { t: 'welcome' }          you're in
 //                    { t: 'kick', ended }      the host left
-//                    { t: 'world', players, npcs }  everyone else's pose; each
-//                                                   player is { id, name, s (pose), k (look) }
+//                    { t: 'world', players, npcs, wp }  everyone else's pose; each
+//                                                   player is { id, name, s (pose), k (look) };
+//                                                   wp: everyone is paused, so the world is
+//                    { t: 'hit', amount, dx, dz, kind }  something in the world hit you
 //
 // A public STUN server is used so each browser can learn its own address
 // on the internet; no game data goes through it. Some strict networks
@@ -125,12 +128,22 @@ export class Host {
     if (was !== 'gone') this.on.change();
   }
 
-  // Send each joined guest everyone else: the host, the other guests, NPCs.
-  broadcast(hostPose, npcs) {
+  // Send each joined guest everyone else: the host, the other guests, NPCs,
+  // and whether the whole world is paused.
+  broadcast(hostPose, npcs, wp) {
     const all = [{ id: 0, name: this.name, s: hostPose, k: this.look }, ...this.players.map((g) => ({ id: g.num, name: g.name, s: g.pose, k: g.look }))];
     for (const g of this.players) {
-      send(g.ch, { t: 'world', players: all.filter((p) => p.id !== g.num && p.s), npcs });
+      send(g.ch, { t: 'world', players: all.filter((p) => p.id !== g.num && p.s), npcs, wp: !!wp });
     }
+  }
+
+  // Is every guest in their pause menu?
+  get allPaused() { return this.players.every((g) => g.pose?.pz); }
+
+  // Guest number `num` was hit by something in our world: tell them.
+  hit(num, h) {
+    const g = this.players.find((x) => x.num === num);
+    if (g) send(g.ch, { t: 'hit', amount: h.amount, dx: h.dx, dz: h.dz, kind: h.kind });
   }
 
   // Leaving: tell everyone, so one of them takes over.
@@ -149,6 +162,7 @@ export class Guest {
   //                          hostLeft: the host went (or the connection to
   //                          them did), so go back in: someone else may run it now
   // on.world(m)              a world update
+  // on.hit(h)                something in the world hit us
   constructor(lobby, world, char, look, on) {
     this.lobby = lobby;
     this.world = world;
@@ -201,6 +215,7 @@ export class Guest {
     if (m.t === 'welcome' && this.state === 'connecting') { this.state = 'in'; this.on.welcome(); }
     else if (m.t === 'kick') this.end('THE HOST LEFT', true);
     else if (m.t === 'world' && this.state === 'in') this.on.world(m);
+    else if (m.t === 'hit' && this.state === 'in') this.on.hit(m);
   }
 
   sendPose(s) {

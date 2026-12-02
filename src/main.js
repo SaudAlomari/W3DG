@@ -15,7 +15,7 @@ import { NPC } from './npc.js';
 import { LOOKS } from './character.js';
 import { ViewCamera, VIEWS, VIEW_NAMES } from './camera.js';
 import { Arrows, rayDistance, GRAVITY } from './arrows.js';
-import { meleeStrike, arrowDamage } from './combat.js';
+import { meleeStrike, arrowDamage, strike } from './combat.js';
 import { WEAPONS } from './weapons.js';
 import { Hud } from './hud.js';
 import { Gamepad } from './gamepad.js';
@@ -94,9 +94,14 @@ let sinceSave = 0;       // seconds played since the last save
 // where the old host's were).
 // Everyone saves their own character to the server, whoever is hosting.
 //
-// For now players see each other move, swing, aim and so on, but hits only
-// count in the host's own browser: a guest can't hurt the NPCs (or anyone)
-// yet, and nobody can hurt a guest.
+// Pausing: the world only stops when every player in it is in the pause
+// menu. Until then it keeps going, and anyone sitting in the menu is still
+// standing there, where the NPCs can find them and hit them.
+//
+// The NPCs (run by the host) see, chase and hit guests too: the host tells
+// a guest's browser about each hit, and that browser works out the block
+// and the damage. A guest's own hits don't count yet (they can't hurt the
+// NPCs), and players can't hurt each other.
 
 const NET_RATE = 1 / 15;            // seconds between pose updates
 const REJOIN_TRIES = 4;             // goes at getting back in after the host leaves
@@ -110,6 +115,47 @@ const others = new Map();           // id -> Puppet: the other players
 const npcPuppets = npcs.map((n) => new Puppet(n.character, n.seed));
 const otherColliders = () => [...others.values()].filter((p) => p.visible && !p.pose.fa).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.35 }));
 const isGuest = () => !!guest && guest.state === 'in';
+let worldPaused = false;            // as a guest: the host says everyone is paused
+const remotes = new Map();          // host: guest number -> RemoteBody
+
+// Hosting: another player, as something the NPCs can see, chase and hit
+// (see combat.js). It stands wherever their puppet is; a hit on it is sent
+// to their browser instead of being worked out here.
+class RemoteBody {
+  constructor(num, puppet) { this.num = num; this.puppet = puppet; this.isPlayer = true; this.power = 1; }
+  get x() { return this.puppet.x; }
+  get z() { return this.puppet.z; }
+  get heading() { return this.puppet.h; }
+  get character() { return this.puppet.character; }
+  get alive() { return this.puppet.visible && !(this.puppet.pose.fa > 0); }
+  get attack() { return this.puppet.pose?.a ?? -1; }
+  get weapon() { return WEAPONS.find((w) => w.id === this.puppet.pose?.wp) ?? WEAPONS[0]; }
+  get blocking() { return false; }
+  remote(hit) {
+    if (hit.by === player) return 0; // players don't hurt each other
+    host?.hit(this.num, hit);
+    return hit.amount;
+  }
+  onHit() {}
+}
+// Everyone the NPCs can go after: you, and (hosting) the other players.
+const remoteBodies = () => (host ? [...remotes.values()].filter((r) => r.alive) : []);
+// The nearest living player to an NPC (the one it notices and, if hostile,
+// goes for).
+function nearestPlayer(npc, list) {
+  let best = player, bd = player.alive ? Math.hypot(player.x - npc.x, player.z - npc.z) : Infinity;
+  for (const r of list) {
+    const d = Math.hypot(r.x - npc.x, r.z - npc.z);
+    if (d < bd) { bd = d; best = r; }
+  }
+  return best;
+}
+// Is everyone in the world in the pause menu (so the world stops)?
+function everyonePaused() {
+  if (!menu.active) return false;
+  if (isGuest()) return worldPaused;
+  return host ? host.allPaused : true;
+}
 // The world keeps going behind the pause menu while others are playing in it.
 const online = () => isGuest() || (host?.players.length ?? 0) > 0;
 
@@ -130,9 +176,15 @@ function otherPlayer(id, name, look) {
 }
 
 function hostTick() {
-  for (const g of host.players) if (g.pose) otherPlayer(g.num, g.name, g.look).set(g.pose);
+  for (const g of host.players) {
+    if (!g.pose) continue;
+    const p = otherPlayer(g.num, g.name, g.look);
+    p.set(g.pose);
+    if (remotes.get(g.num)?.puppet !== p) remotes.set(g.num, new RemoteBody(g.num, p));
+  }
   for (const id of others.keys()) if (!host.players.some((g) => g.num === id)) others.delete(id);
-  if (host.players.length) host.broadcast(playerPose(player), npcs.map(npcPose));
+  for (const id of remotes.keys()) if (!others.has(id)) remotes.delete(id);
+  if (host.players.length) host.broadcast(playerPose(player), npcs.map(npcPose), everyonePaused());
 }
 
 function guestWorld(m) {
@@ -140,6 +192,15 @@ function guestWorld(m) {
   for (const pl of m.players ?? []) { seen.add(pl.id); otherPlayer(pl.id, pl.name, pl.k).set(pl.s); }
   for (const id of others.keys()) if (!seen.has(id)) others.delete(id);
   (m.npcs ?? []).forEach((pose, i) => npcPuppets[i]?.set(pose));
+  worldPaused = !!m.wp;
+}
+
+// As a guest: something in the host's world hit us. Our own browser works
+// out the block and the damage (and the death).
+function guestHit(h) {
+  const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  const kind = ['melee', 'arrow', 'flame'].includes(h.kind) ? h.kind : 'melee';
+  strike(player, { amount: Math.max(0, Math.min(200, n(h.amount))), dx: n(h.dx), dz: n(h.dz), by: null, kind });
 }
 
 function freeze() {
@@ -194,6 +255,7 @@ function runWorld() {
     say('THE HOST LEFT: YOU ARE RUNNING THE WORLD NOW');
   }
   others.clear();
+  remotes.clear();
   host = new Host(lobby, world.id, char.name, cleanAppearance(char.look), {
     // Only members of the world get in (the server's list, fresh each time).
     async member(u) {
@@ -224,7 +286,9 @@ function joinWorld(hostName) {
       failed(why);
     },
     world: guestWorld,
+    hit: guestHit,
   });
+  worldPaused = false;
   guest.ask(hostName);
 }
 
@@ -257,6 +321,7 @@ const menu = new Menu(canvas, {
     if (host) { host.closeAll(); host = null; lobby.release(); }
   },
   isGuest,
+  worldPaused: () => everyonePaused(),
   world: () => current?.world ?? null,
   hostName: () => (host ? account.username : guest?.hostId ?? ''),
   players: () => [...others.values()].map((p) => p.name),
@@ -439,7 +504,7 @@ function npcBreathe(dt, npc) {
   const from = npc.muzzle ?? [npc.x, 1.4, npc.z];
   const t = npc.aimTarget;
   const d = [t[0] - from[0], t[1] - from[1], t[2] - from[2]], l = Math.hypot(...d) || 1;
-  npc.flames.fire(from, [d[0] / l, d[1] / l, d[2] / l], w.range, dt, scene, bodies, npc, w.damage * npc.power);
+  npc.flames.fire(from, [d[0] / l, d[1] / l, d[2] / l], w.range, dt, scene, bodies.concat(remoteBodies()), npc, w.damage * npc.power);
 }
 
 // Aim reticle: four short ticks round the centre that close in as the
@@ -471,11 +536,15 @@ function frame(now) {
   else player.padMove = null;
   touch.update(mode === 'game' && !menu.active, mode === 'game' && menu.page === 'settings');
   if (mode === 'title') { titleFrame(dt); return; }
-  // With others in the world it doesn't stop for a menu (you just stand).
-  paused = testPause || (menu.active && !online());
+  // With others in the world it doesn't stop for a menu (you just stand
+  // there, open to attack) until everyone is in the menu.
+  paused = testPause || everyonePaused();
   const asGuest = isGuest();
-  // A guest's hits land on nothing for now (see above).
+  // A guest's hits land on nothing for now (see above). Hosting, the NPCs'
+  // hits can land on the other players too.
   const targets = asGuest ? [player] : bodies;
+  const remoteList = remoteBodies();
+  const npcTargets = remoteList.length ? bodies.concat(remoteList) : bodies;
   if (!paused) {
     sinceSave += dt;
     if (sinceSave >= AUTOSAVE && player.alive) saveGame();
@@ -489,9 +558,9 @@ function frame(now) {
     playerCollider.z = player.z;
     playerCollider.r = player.alive ? 0.35 : 0;
     const dynamic = [playerCollider, ...npcs.map((n) => n.collider), ...otherCol];
-    if (!asGuest) for (const npc of npcs) npc.update(dt, scene.colliders, dynamic, player);
+    if (!asGuest) for (const npc of npcs) npc.update(dt, scene.colliders, dynamic, nearestPlayer(npc, remoteList));
     // Swings that connect this frame (anyone in a wedge in front, in reach).
-    for (const b of targets) if (b.alive && b.control.struck) meleeStrike(b, targets);
+    for (const b of targets) if (b.alive && b.control.struck) meleeStrike(b, b === player ? targets : npcTargets);
     // NPC arrows and fire.
     if (!asGuest) for (const npc of npcs) {
       const c = npc.control;
@@ -500,10 +569,10 @@ function frame(now) {
       if (!npc.flames) continue;
       const firing = npc.alive && c.firing && c.aimAmt > 0.6 && !!npc.aimTarget;
       if (firing) npcBreathe(dt, npc);
-      npc.flames.update(dt, scene, bodies, firing);
+      npc.flames.update(dt, scene, npcTargets, firing);
     }
     for (const npc of npcs) if (npc.vanished) { arrows.drop(npc.character); npc.vanished = false; }
-    arrows.update(dt, scene, targets);
+    arrows.update(dt, scene, asGuest ? targets : npcTargets);
     hud.update(dt, player);
   }
   // Send poses (also while paused, so others see you standing there).
@@ -511,7 +580,7 @@ function frame(now) {
   if (netTimer >= NET_RATE) {
     netTimer = 0;
     if (host) hostTick();
-    if (asGuest) guest.sendPose(playerPose(player));
+    if (asGuest) guest.sendPose({ ...playerPose(player), pz: menu.active ? 1 : 0 });
   }
 
   // Aiming the bow from the free view borrows the shoulder view.
@@ -606,4 +675,4 @@ function previewFrame(dt) {
 requestAnimationFrame(frame);
 
 // Small hook for automated checks: lets a test place the camera directly.
-window.__w3dg = { player, renderer, scene, npcs, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current }), setPaused: (p) => { testPause = p; } };
+window.__w3dg = { player, renderer, scene, npcs, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; } };
