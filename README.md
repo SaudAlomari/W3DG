@@ -81,9 +81,16 @@ automatically, no accepting needed: the server only lets members in. If
 the host leaves, everyone else is dropped for a moment and goes straight
 back in, and one of them takes over running the world.
 
-Everyone sees everyone move, swing, aim and block. For now hits only count
-in the host's browser (a guest can't hurt anyone and can't be hurt). Every
+Everyone sees everyone move, swing, aim and block. The NPCs see, chase and
+hit every player, guests included. A guest's own hits don't count yet
+(they can't hurt the NPCs), and players can't hurt each other. Every
 player, host or guest, saves their own character into the world.
+
+**Pausing with others:** the world only stops when *every* player in it
+is in the pause menu. While anyone is still playing it keeps going, and
+whoever is in the pause menu is still standing there and can be attacked
+(the pause menu warns you: *others are still playing*). On your own, the
+pause menu stops the world as before.
 
 How it's wired: the server (`server/`, a Cloudflare Worker) keeps the
 accounts and worlds in R2 and checks every request: only members can read

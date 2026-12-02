@@ -552,7 +552,7 @@ export class Menu {
           { label: 'SETTINGS', act: () => this.open('settings') },
           { label: 'SAVE GAME', disabled: this.busy, act: () => this.saveNow() },
           { label: 'QUIT TO WORLDS', act: () => this.hooks.quit() },
-        ], 84);
+        ], 86);
         break;
       }
       case 'settings': {
@@ -962,7 +962,13 @@ export class Menu {
         }
         break;
       case 'pause':
-        text(renderer, 'PAUSED', W / 2, 54, 3, C.hi, { align: 'center' });
+        text(renderer, 'PAUSED', W / 2, 46, 3, C.hi, { align: 'center' });
+        // Others still playing: the world goes on, and you're standing in it.
+        if (this.hooks.players().length) {
+          const all = this.hooks.worldPaused();
+          text(renderer, all ? 'EVERYONE IS PAUSED: THE WORLD HAS STOPPED' : 'OTHERS ARE STILL PLAYING: YOU CAN BE ATTACKED',
+            W / 2, 72, 1, all ? C.head : this.time * 2 & 1 ? C.title : C.note, { align: 'center' });
+        }
         break;
       case 'settings':
         text(renderer, 'SETTINGS', W / 2, 36, 2, C.hi, { align: 'center' });
