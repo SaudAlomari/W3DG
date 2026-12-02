@@ -8,7 +8,8 @@
 //   POST /auth/logout    Authorization: Bearer <token>   -> { ok: true }
 //
 // What's stored (one small JSON object per key):
-//   users/<username>     { username, email, salt, hash, iterations, created, fails, lockedUntil }
+//   users/<username>     { username, email, role, salt, hash, iterations, created, fails, lockedUntil }
+//   meta/first-admin     { username }   (set once: see ensureFirstAdmin)
 //   emails/<email>       { username }   (so an email can only be used once)
 //   sessions/<sha256>    { username, expires }
 //
@@ -16,6 +17,10 @@
 // 16-byte salt per account. Session tokens are 32 random bytes; only their
 // SHA-256 is stored, so a leak of the bucket doesn't leak live logins.
 // Usernames and emails are kept in lower case.
+//
+// Roles: 'player' (everyone) or 'admin'. The very first account ever
+// registered is made admin, once (ensureFirstAdmin); there's no way to
+// ask for admin over the API.
 
 const ITERATIONS = 100000;           // the most Workers' WebCrypto allows
 const SESSION_DAYS = 30;
@@ -72,7 +77,32 @@ const putJSON = (bucket, key, value, onlyIfNew = false) =>
 async function newSession(bucket, user) {
   const token = hex(crypto.getRandomValues(new Uint8Array(32)));
   await putJSON(bucket, `sessions/${await sha256(token)}`, { username: user.username, expires: Date.now() + SESSION_DAYS * 864e5 });
-  return { token, username: user.username, email: user.email };
+  return { token, ...publicUser(user) };
+}
+
+const publicUser = (user) => ({ username: user.username, email: user.email, role: user.role ?? 'player' });
+
+// Once only: the earliest-registered account becomes admin. A marker key
+// records that it's been done, so it never happens again (even if that
+// account is later deleted).
+let adminChecked = false;
+async function ensureFirstAdmin(bucket) {
+  if (adminChecked) return;
+  if (await bucket.head('meta/first-admin')) { adminChecked = true; return; }
+  let first = null, cursor;
+  do {
+    const page = await bucket.list({ prefix: 'users/', cursor });
+    for (const obj of page.objects) {
+      const u = await getJSON(bucket, obj.key);
+      if (u && (!first || u.created < first.created)) first = u;
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  if (!first) return; // nobody yet: the first to register will be it
+  if (!await putJSON(bucket, 'meta/first-admin', { username: first.username, at: Date.now() }, true)) { adminChecked = true; return; }
+  first.role = 'admin';
+  await putJSON(bucket, `users/${first.username}`, first);
+  adminChecked = true;
 }
 
 async function sessionUser(bucket, request) {
@@ -100,13 +130,14 @@ async function register(bucket, body) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const user = {
     username, email, salt: hex(salt), hash: hex(await hashPassword(password, salt)),
-    iterations: ITERATIONS, created: Date.now(), fails: 0, lockedUntil: 0,
+    role: 'player', iterations: ITERATIONS, created: Date.now(), fails: 0, lockedUntil: 0,
   };
   if (!await putJSON(bucket, `users/${username}`, user, true)) {
     await bucket.delete(`emails/${email}`);
     return [409, { error: 'THAT USERNAME IS TAKEN' }];
   }
-  return [200, await newSession(bucket, user)];
+  await ensureFirstAdmin(bucket);
+  return [200, await newSession(bucket, await getJSON(bucket, `users/${username}`) ?? user)];
 }
 
 async function login(bucket, body) {
@@ -142,9 +173,10 @@ export async function handleAuth(request, env) {
   const bucket = env.ACCOUNTS;
   if (!bucket) return reply(request, 503, { error: 'ACCOUNTS ARE NOT SET UP ON THE SERVER' });
   try {
+    await ensureFirstAdmin(bucket);
     if (pathname === '/auth/me' && request.method === 'GET') {
       const s = await sessionUser(bucket, request);
-      return s ? reply(request, 200, { username: s.user.username, email: s.user.email }) : reply(request, 401, { error: 'PLEASE LOG IN AGAIN' });
+      return s ? reply(request, 200, publicUser(s.user)) : reply(request, 401, { error: 'PLEASE LOG IN AGAIN' });
     }
     if (request.method !== 'POST') return reply(request, 405, { error: 'NOT ALLOWED' });
     if (pathname === '/auth/logout') {
