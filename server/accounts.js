@@ -15,7 +15,7 @@
 //   POST /admin/reject   { username }   deletes a pending signup
 //   POST /admin/freeze   { username }   active -> frozen (can't log in; logged out now)
 //   POST /admin/unfreeze { username }   frozen -> active
-//   POST /admin/delete   { username }   deletes the account
+//   POST /admin/delete   { username }   deletes the account (and the worlds it owns)
 // Admins can't do any of these to an admin (themselves included).
 //
 // What's stored (one small JSON object per key):
@@ -35,6 +35,8 @@
 // Roles: 'player' (everyone) or 'admin'. The very first account ever
 // registered is made admin, once (ensureFirstAdmin); there's no way to
 // ask for admin over the API.
+
+import { purgeUser } from './worlds.js';
 
 const ITERATIONS = 100000;           // the most Workers' WebCrypto allows
 const SESSION_DAYS = 30;
@@ -66,23 +68,23 @@ function sameBytes(a, b) {
   return crypto.subtle.timingSafeEqual ? crypto.subtle.timingSafeEqual(a, b) : a.every((v, i) => v === b[i]);
 }
 
-function cors(request) {
+export function cors(request) {
   const origin = request.headers.get('Origin') ?? '';
   const h = { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Max-Age': '86400', Vary: 'Origin' };
   if (ORIGINS.some((re) => re.test(origin))) h['Access-Control-Allow-Origin'] = origin;
   return h;
 }
 
-const reply = (request, status, body) => new Response(JSON.stringify(body), {
+export const reply = (request, status, body) => new Response(JSON.stringify(body), {
   status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...cors(request) },
 });
 
-async function getJSON(bucket, key) {
+export async function getJSON(bucket, key) {
   const obj = await bucket.get(key);
   return obj ? obj.json() : null;
 }
 
-const putJSON = (bucket, key, value, onlyIfNew = false) =>
+export const putJSON = (bucket, key, value, onlyIfNew = false) =>
   bucket.put(key, JSON.stringify(value), {
     httpMetadata: { contentType: 'application/json' },
     ...(onlyIfNew ? { onlyIf: { etagDoesNotMatch: '*' } } : {}),
@@ -94,7 +96,7 @@ async function newSession(bucket, user) {
   return { token, ...publicUser(user) };
 }
 
-const statusOf = (user) => user.status ?? 'active';
+export const statusOf = (user) => user.status ?? 'active';
 const publicUser = (user) => ({ username: user.username, email: user.email, role: user.role ?? 'player' });
 const adminView = (user) => ({ ...publicUser(user), status: statusOf(user), created: user.created });
 
@@ -122,10 +124,16 @@ async function ensureFirstAdmin(bucket) {
   adminChecked = true;
 }
 
-async function sessionUser(bucket, request) {
+export async function sessionUser(bucket, request) {
   const m = /^Bearer ([0-9a-f]{64})$/.exec(request.headers.get('Authorization') ?? '');
-  if (!m) return null;
-  const key = `sessions/${await sha256(m[1])}`;
+  return m ? tokenUser(bucket, m[1]) : null;
+}
+
+// The logged-in user a session token belongs to, or null. (The lobby's
+// WebSocket can't send headers, so it passes the token in the address.)
+export async function tokenUser(bucket, token) {
+  if (!/^[0-9a-f]{64}$/.test(token ?? '')) return null;
+  const key = `sessions/${await sha256(token)}`;
   const s = await getJSON(bucket, key);
   if (!s) return null;
   if (s.expires < Date.now()) { await bucket.delete(key); return null; }
@@ -228,6 +236,7 @@ async function admin(bucket, request, pathname) {
   const st = statusOf(user);
   const save = async () => { await putJSON(bucket, key, user); return [200, { user: adminView(user) }]; };
   const remove = async () => {
+    await purgeUser(bucket, user.username); // their worlds, and their place in others'
     await bucket.delete(key);
     const e = await getJSON(bucket, `emails/${user.email}`);
     if (e?.username === user.username) await bucket.delete(`emails/${user.email}`);

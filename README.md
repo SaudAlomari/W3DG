@@ -20,14 +20,15 @@ then open http://localhost:8000.
 The game opens on a **log in** page: email or username, and password, or
 **Create an account** (email, username, password, confirm password). Once
 logged in, the browser remembers it for 30 days, so next time it goes
-straight to the characters; **Log out** is under the character list. Type
+straight to your worlds; **Log out** is under the world list. Type
 straight into the boxes, tap a box on a phone for its keyboard, or press A
 on a gamepad for the letter grid.
 
 Accounts live in Cloudflare R2 (bucket `w3dg-accounts`), behind the same
 Worker as the lobby (`server/accounts.js`). Passwords are stored only as
 salted PBKDF2-SHA256 hashes; logins are random session tokens. There is no
-email check yet. Characters and saves are still kept in the browser.
+email check yet. Worlds, characters and saves live there too (see
+Worlds below).
 
 Roles: every account is a player, except the very first account ever
 registered, which the server makes admin (once; shown as ADMIN next to the
@@ -40,67 +41,66 @@ them out everywhere, unfreeze, or delete). The server checks every admin
 action itself, and refuses them on admin accounts, so admins can't lock
 themselves out.
 
-## Title menu and saves
+## Worlds
 
-The game opens on a title menu over the courtyard:
+After logging in you **choose a world**: the worlds you own and the ones
+you've been invited into, and **+ Add world**. Each account can own **2
+worlds**. Characters made before worlds existed are gone.
 
-1. **Choose your character**: your saved characters (most recent first) and
-   **+ New character**, which asks for a name (type it, or pick letters on
-   the on-screen grid with the mouse, a tap or the gamepad), then how they
-   look: skin, hair style and colour, beard, eyes, scar, build, height and
-   tunic colour, beside a preview of them in the courtyard (or RANDOM).
-   New characters start in plain peasant clothes. Up to 8. Characters made
-   before customization keep their old mail and plate. Other players see
-   you as you made yourself.
-2. **Character**: **Play** (or **Continue** once it has a save), **Join other
-   game**, **Delete character**.
-3. **Join other game**: paste the invite code the host sent you (Ctrl+V,
-   or the Paste code button), press Join, then copy the reply code it
-   makes and send that back to the host.
+1. **Add world**: name it, then make your character for it straight away
+   (a name, then how they look: skin, hair style and colour, beard, eyes,
+   scar, build, height and tunic colour, or RANDOM; new characters start
+   in plain peasant clothes).
+2. **The world page** shows its name and **world id**, with **Play** /
+   **Continue**, and for the owner **Invite user** (type their username),
+   **Members** (remove someone; their character there goes) and **Delete
+   world**. Others get **Leave world**.
+3. **Invited**: the world shows up in your list as *invited by ...*.
+   **Join world** asks you to make a character for that world, then puts
+   you in.
 
-In game, **P** (or **Start**) opens the pause menu: Resume, Save game, Quit
-to title. The game also saves on its own every 20 seconds and when the tab
-is hidden or closed. A save holds where you stand and look, your view, the
-weapon in hand and your health, stamina and mana. Saves live in this
-browser's local storage, so they stay on this device and browser.
+Your character in a world is saved **inside that world**, on the owner's
+account, on the server. You only get it back by going into that world
+again, and each world you play has its own character for you.
+
+In game, **P** (or **Start**) opens the pause menu: Resume, Invite user
+(owner), Players, Settings, Save game, Quit to worlds. The game also saves
+on its own every 20 seconds and when the tab is hidden or closed. A save
+holds where you stand and look, your view, the weapon in hand and your
+health, stamina and mana. The NPCs aren't saved yet.
 
 Menus: arrows or WASD and Enter / Esc, the mouse, or the gamepad (D-pad or
 left stick, A pick, B back, X delete a letter, Start OK).
 
 ## Playing together
 
-Every browser gets its own player id the first time the game opens (four
-letters and two digits, like `hyst15`; shown top right on the title menu).
+A world is open whenever any of its members is in it; **the owner doesn't
+need to be online**. The first member to go in runs it (the host: their
+browser runs the NPCs). Everyone going in after that joins them
+automatically, no accepting needed: the server only lets members in. If
+the host leaves, everyone else is dropped for a moment and goes straight
+back in, and one of them takes over running the world.
 
-Hosting, from the pause menu (P / Start) → **Multiplayer**:
+Everyone sees everyone move, swing, aim and block. For now hits only count
+in the host's browser (a guest can't hurt anyone and can't be hurt). Every
+player, host or guest, saves their own character into the world.
 
-- **Go public**: your game shows up for everyone on their **Join other
-  game** page. Someone asking to join gets you an **Accept / Decline**.
-- **Invite a character**: type `playerid/character`, e.g. `hyst15/saud`.
-  The invite shows on that character's **Join other game** page; picking it
-  joins straight away.
-- **Players**: who's in, with **Kick**.
+How it's wired: the server (`server/`, a Cloudflare Worker) keeps the
+accounts and worlds in R2 and checks every request: only members can read
+a world or save into it, each member only writes their own character, and
+only the owner invites, removes or deletes. Its lobby part keeps track of
+who is running each world and passes the short "let me in" messages that
+set up a direct connection; the game itself then runs straight between
+the browsers (WebRTC). Google's public STUN server tells each browser its
+own internet address. Some strict networks block direct connections.
 
-Joining: pick your character → **Join other game** → pick an invite or a
-public game.
-
-Joiners walk around in the host's world and everyone sees everyone move,
-swing, aim and block; the host runs the NPCs. For now hits only count in
-your own world (a joiner can't hurt anyone and can't be hurt), and nothing
-is saved to a joiner's character while joined.
-
-How it's wired: a tiny lobby server (`server/`, a Cloudflare Worker) only
-passes the short "here's a public game / you're invited / let me in"
-messages and helps the browsers connect; the game itself then runs straight
-between the browsers (WebRTC). Google's public STUN server tells each
-browser its own internet address. Some strict networks block direct
-connections.
-
-The lobby server deploys itself (`.github/workflows/deploy-lobby.yml`)
-when `server/` changes on main, using the repository secrets
+The server deploys itself (`.github/workflows/deploy-lobby.yml`) when
+`server/` changes on main, using the repository secrets
 `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. To run it locally:
 `cd server && npx wrangler dev`, then open the game with
-`?lobby=ws://localhost:8787` (add `&pid=someone` for extra tabs).
+`?server=http://localhost:8787&lobby=ws://localhost:8787`. Each player
+needs their own browser (or private window), since the login is kept per
+browser.
 
 ## Controls (test scene)
 
@@ -120,7 +120,7 @@ Click the game screen to capture the mouse; press Esc to let it go.
 | 2              | Toggle affine texture mapping (off = perspective-correct) |
 | 3              | Toggle distance fog                                |
 | 4              | Toggle ordered dither + 15-bit colour              |
-| P              | Pause menu (resume, save, quit to title)           |
+| P              | Pause menu (resume, invite, players, save, quit to worlds) |
 
 The **Full screen** button under the game fills the screen with it, kept at
 4:3 with black bars. Esc or the ✕ in the corner leaves. On iPhone, where
@@ -217,4 +217,5 @@ start a fight between NPCs.
 - `src/collide.js`: ground-plane collision shared by the player and NPCs
 - `src/character.js`: humanoid characters built from code (bone hierarchy, painted texture atlas, idle, walk and run animation)
 - `src/npc.js`: NPCs: wandering, watching you, their three temperaments, fighting with any weapon, dying and being replaced
-- `src/main.js`: game loop, HUD and effect toggles
+- `src/worlds.js`: talking to the server about worlds and the characters in them
+- `src/main.js`: game loop, HUD and effect toggles, going into a world (hosting or joining)
