@@ -15,7 +15,8 @@
 // Lobby messages (all carry `from`, the sender's player id):
 //   host -> everyone  { t: 'game', name, players }   a public game, every few s
 //   host -> player    { t: 'invite', name, char }    an invite, every few s
-//   player -> host    { t: 'ask', char, via }        let me in (via 'public' | 'invite')
+//   player -> host    { t: 'ask', char, via, look }  let me in (via 'public' | 'invite');
+//                                                    look: their appearance (appearance.js)
 //   host -> player    { t: 'no' }                    declined
 //   both ways         { t: 'offer' | 'answer', sdp } { t: 'ice', c }  connection set-up
 //
@@ -23,7 +24,8 @@
 //   joiner -> host   { t: 'me', s }            my pose, ~15 times a second
 //   host -> joiner   { t: 'welcome' }          you're in
 //                    { t: 'kick', ended }      removed by the host / host left
-//                    { t: 'world', players, npcs }  everyone else's pose
+//                    { t: 'world', players, npcs }  everyone else's pose; each
+//                                                   player is { id, name, s (pose), k (look) }
 //
 // A public STUN server is used so each browser can learn its own address
 // on the internet; no game data goes through it. Some strict networks
@@ -61,9 +63,10 @@ export function parseInvite(str) {
 export class Host {
   // on.request(guest)  someone is asking to join a public game
   // on.change()        someone joined or left
-  constructor(lobby, name, on) {
+  constructor(lobby, name, look, on) {
     this.lobby = lobby;
     this.name = name;
+    this.look = look;      // the host's own appearance, for the guests
     this.on = on;
     this.public = false;
     this.invites = [];     // { id, char, age }
@@ -99,7 +102,7 @@ export class Host {
   direct(m) {
     if (m.t === 'ask') {
       if (this.guest(m.from)) return; // already asking / in
-      const g = { id: m.from, name: String(m.char ?? '?').slice(0, 12).toUpperCase(), state: 'asking', pose: null, ice: [], num: ++this.nextNum };
+      const g = { id: m.from, name: String(m.char ?? '?').slice(0, 12).toUpperCase(), state: 'asking', pose: null, ice: [], num: ++this.nextNum, look: m.look ?? null };
       const inv = this.invites.find((v) => v.id === g.id && v.char === g.name);
       if (m.via === 'invite' && inv) {
         this.invites = this.invites.filter((v) => v !== inv);
@@ -175,7 +178,7 @@ export class Host {
 
   // Send each joined guest everyone else: the host, the other guests, NPCs.
   broadcast(hostPose, npcs) {
-    const all = [{ id: 0, name: this.name, s: hostPose }, ...this.players.map((g) => ({ id: g.num, name: g.name, s: g.pose }))];
+    const all = [{ id: 0, name: this.name, s: hostPose, k: this.look }, ...this.players.map((g) => ({ id: g.num, name: g.name, s: g.pose, k: g.look }))];
     for (const g of this.players) {
       send(g.ch, { t: 'world', players: all.filter((p) => p.id !== g.num && p.s), npcs });
     }
@@ -222,9 +225,10 @@ export class Guest {
   // on.welcome()  in
   // on.end(why)   declined / kicked / lost the connection
   // on.world(m)   a world update
-  constructor(lobby, char, on) {
+  constructor(lobby, char, look, on) {
     this.lobby = lobby;
     this.char = char;
+    this.look = look;
     this.on = on;
     this.state = 'idle';  // 'asking' -> 'connecting' -> 'in' -> 'over'
     this.ice = [];
@@ -234,7 +238,7 @@ export class Guest {
   ask(entry) {
     this.hostId = entry.id;
     this.state = 'asking';
-    this.lobby.send(entry.id, { t: 'ask', char: this.char, via: entry.via });
+    this.lobby.send(entry.id, { t: 'ask', char: this.char, via: entry.via, look: this.look });
     this.timeout = setTimeout(() => { if (this.state === 'asking') this.end('NO ANSWER FROM THE HOST'); }, ASK_WAIT * 1000);
   }
 

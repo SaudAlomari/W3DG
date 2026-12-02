@@ -71,7 +71,10 @@ export function characterTexture(look) {
   const tex = new Texture(ATLAS);
   const seed = look.seed;
   const { skin, hair, eyes, tabard, leather, trousers, boots, wool } = look;
-  const style = look.hairStyle;
+  // Cropped hair is painted like short hair, shaved close to the scalp.
+  const cropped = look.hairStyle === 'cropped';
+  const style = cropped ? 'short' : look.hairStyle;
+  const peasant = look.outfit === 'peasant';
 
   const paint = (rect, fn) => {
     const [rx, ry, rw, rh] = rect;
@@ -106,7 +109,8 @@ export function characterTexture(look) {
   };
   const skinAt = (x, y) => mul(skin, 0.96 + (hash(x, y, seed + 4) - 0.5) * 0.06);
   const hairAt = (x, y) => mul(hair, 0.7 + hash(x, 0, seed + 5) * 0.35 + (hash(x, y >> 2, seed + 6) - 0.5) * 0.15);
-  const stubble = (c, x, y) => mixc(c, hair, 0.12 + hash(x, y, seed + 8) * 0.2);
+  const scalpAt = cropped ? (x, y) => mixc(skinAt(x, y), hairAt(x, y), 0.62) : hairAt;
+  const stubble = (c, x, y) => (look.shaven ? c : mixc(c, hair, 0.12 + hash(x, y, seed + 8) * 0.2));
   // Temperament headband (see npc.js): a strip of dyed cloth.
   const bandAt = (x, y, top) => mul(look.band, (y === top + 2 ? 0.75 : 1) * (0.9 + hash(x, y, seed + 9) * 0.14));
   const isBand = (y, top) => look.band && y >= top && y <= top + 2;
@@ -172,9 +176,10 @@ export function characterTexture(look) {
       if (look.beard && ((y >= 22 && !(y === 25 && x >= 12 && x <= 19)) || ((x <= 6 || x >= 25) && y >= 14))) c = hairAt(x, y);
       if (y === 25 && x >= 12 && x <= 19) c = [skin[0] * 0.66, skin[1] * 0.44, skin[2] * 0.42];
       if (y === 26 && x >= 13 && x <= 18 && !look.beard) c = [skin[0] * 0.8, skin[1] * 0.58, skin[2] * 0.54];
+      if (look.moustache && (((y === 23 || y === 24) && x >= 11 && x <= 20) || (y >= 25 && y <= 27 && (x === 11 || x === 20)))) c = hairAt(x, y);
       if (look.scar && x >= 22 && x <= 23 && y >= 9 && y <= 20 && (x + y) % 2) c = mixc(c, [130, 64, 54], 0.55);
       // Hairline.
-      if (style === 'short' && (y <= 4 || (y <= 6 && (x <= 4 || x >= 27)) || (y === 5 && x >= 18 && x <= 25))) c = hairAt(x, y);
+      if (style === 'short' && (y <= 4 || (y <= 6 && (x <= 4 || x >= 27)) || (y === 5 && x >= 18 && x <= 25))) c = scalpAt(x, y);
       if (style === 'long' && (y <= 5 || x <= 2 || x >= 29)) c = hairAt(x, y);
       if (style === 'bald' && y <= 1) c = mul(c, 0.9);
       if (isBand(y, 6)) c = bandAt(x, y, 6);
@@ -188,20 +193,20 @@ export function characterTexture(look) {
       if (y >= 18 && x <= 12) c = stubble(c, x, y);
       if (look.beard && y >= 14 && x <= 14) c = hairAt(x, y);
       if (y >= 29 && x <= 18) c = mul(c, 0.82);
-      if (style === 'short' && (y <= 7 || (x >= 20 && y <= 25) || (x >= 11 && x <= 14 && y <= 16))) c = hairAt(x, y);
+      if (style === 'short' && (y <= 7 || (x >= 20 && y <= 25) || (x >= 11 && x <= 14 && y <= 16))) c = scalpAt(x, y);
       if (style === 'long' && (y <= 7 || x >= 6)) c = hairAt(x, y);
       if (style === 'bald' && x >= 19 && y >= 8 && y <= 16) c = hairAt(x, y);
       if (isBand(y, 6)) c = bandAt(x, y, 6);
       return c;
     });
     paint(R.headBack, (x, y) => {
-      let c = hairAt(x, y);
+      let c = scalpAt(x, y);
       if (style === 'short' && y >= 26) c = mul(skinAt(x, y), y === 26 ? 0.75 : 0.9);
       if (style === 'bald' && (y < 8 || y > 16)) c = skinAt(x, y);
       if (isBand(y, 6) || (look.band && y > 8 && y < 16 && (x === 15 || x === 16))) c = bandAt(x, y, 6);
       return c;
     });
-    paint(R.hairTop, (x, y) => (style === 'bald' ? mul(skinAt(x, y), 1.05) : x === 20 ? mul(hairAt(x, y), 0.7) : hairAt(x, y)));
+    paint(R.hairTop, (x, y) => (style === 'bald' ? mul(skinAt(x, y), 1.05) : x === 20 ? mul(scalpAt(x, y), 0.7) : scalpAt(x, y)));
   }
   paint(R.hair, (x, y) => hairAt(x, y));
   paint(R.skin, (x, y) => skinAt(x, y));
@@ -297,6 +302,8 @@ export function characterTexture(look) {
   paint(R.cloak, (x, y, w, h) => cloak(x, y, h, 13));
   paint(R.cloakSide, (x, y, w, h) => cloak(x, y, h, 14));
 
+  if (peasant) paintPeasant(look, paint, grime, skinAt);
+
   if (look.pack) {
     // Leather pack: a flap with a stitched edge and a brass clasp.
     const lth = look.strap;
@@ -314,6 +321,62 @@ export function characterTexture(look) {
   }
 
   return tex;
+}
+
+// Plain peasant clothes, over the top of the regions painted above: a
+// coarse tunic with a laced neck and a rope belt, sleeves rolled up to bare
+// forearms, bare hands, trousers bound with cloth wraps, soft shoes.
+function paintPeasant(look, paint, grime, skinAt) {
+  const { tunic, trousers, boots, rope } = look;
+  // Coarse weave: a faint crosshatch over the usual wear.
+  const cloth = (x, y, s = 0) => mul(grime(tunic, x, y, 20 + s), ((x + y) & 1) ? 0.95 : 1.03);
+  const ropeAt = (x, y) => mul(rope, (x + y) % 3 === 0 ? 0.7 : 0.95 + hash(x, y, 31) * 0.1);
+  const torso = (front) => (x, y, w) => {
+    let c = cloth(x, y);
+    if (x === 7 || x === 24) c = mul(c, 0.88);                                // seams
+    if (front && y <= 1 && x >= 12 && x <= 19) c = skinAt(x, y);              // neck
+    if (front && y >= 2 && y <= 8 && x >= 15 && x <= 16) c = mul(skinAt(x, y), 0.85); // slit
+    if (front && y >= 2 && y <= 8 && (x === 14 || x === 17) && y % 2 === 0) c = mul(rope, 0.8); // laces
+    if (y >= 34 && y <= 36) c = ropeAt(x, y);                                 // belt
+    if (front && x >= 11 && x <= 12 && y >= 37 && y <= 43) c = ropeAt(x, y);  // knot ends
+    if (y >= 37 && y <= 38) c = mul(c, 0.86);                                 // gathered under the belt
+    if (x <= 1 || x >= w - 2) c = mul(c, 0.82);
+    return c;
+  };
+  paint(R.torsoFront, torso(true));
+  paint(R.torsoBack, torso(false));
+  paint(R.torsoSide, (x, y) => (y >= 34 && y <= 36 ? ropeAt(x, y) : cloth(x, y, 1)));
+  paint(R.mail, (x, y) => cloth(x, y, 2));
+  paint(R.sleeve, (x, y) => mul(cloth(x, y, 3), x === 8 ? 0.85 : 1));
+  // Sleeve rolled up just below the elbow, then bare forearm.
+  paint(R.fore, (x, y) => {
+    if (y < 9) return mul(cloth(x, y, 4), y === 8 ? 0.7 : y >= 6 ? 1.1 : 1);
+    return mul(skinAt(x, y), y >= 30 ? 0.9 : 1);
+  });
+  paint(R.hand, (x, y) => {
+    let c = skinAt(x, y);
+    if (y === 4 && x % 4 === 1) c = mul(c, 0.82);                             // knuckles
+    if (y >= 9 && x % 4 === 0) c = mul(c, 0.86);                              // fingers
+    return y >= 14 ? mul(c, 0.8) : c;
+  });
+  // The tunic hangs to mid-thigh, its hem a little ragged.
+  const skirt = (x, y) => {
+    const c = cloth(x, y, 5);
+    if (y >= 14 && hash(x, 0, look.seed + 12) > 0.6) return mul(c, 0.5);
+    return y >= 13 ? mul(c, 0.82) : c;
+  };
+  paint(R.pelvisFront, skirt);
+  paint(R.pelvisSide, skirt);
+  paint(R.thigh, (x, y) => { const c = grime(trousers, x, y, 12); return x === 0 || x === 15 ? mul(c, 0.85) : c; });
+  // Shins: trousers bound with criss-crossed cloth wraps, then the shoe.
+  paint(R.shin, (x, y) => {
+    if (y >= 24) { const c = grime(boots, x, y, 10); return y === 24 ? mul(c, 1.25) : c; }
+    let c = grime(trousers, x, y, 12);
+    if (y >= 6 && ((y + (x >> 1)) % 5 === 0 || (y - (x >> 1) + 16) % 5 === 0)) c = mul(grime(mul(tunic, 0.8), x, y, 13), 0.9);
+    return c;
+  });
+  paint(R.boot, (x, y) => { const c = grime(boots, x, y, 10); return y >= 13 ? mul(c, 0.55) : y === 0 ? mul(c, 1.15) : c; });
+  paint(R.leather, (x, y) => grime(boots, x, y, 8));
 }
 
 // --- Geometry ------------------------------------------------------------
@@ -383,7 +446,7 @@ function bodyPlan(look) {
       [{ w: 0.035, d: 0.04, wt: 0.025, dt: 0.02, y0: 0.14, y1: 0.195, z: 0.13 }, sides(R.skin, R.skin)],
       ...[-1, 1].map((ex) => [{ w: 0.02, d: 0.05, y0: 0.14, y1: 0.2, x: ex * 0.1, z: -0.005 }, sides(R.skin, R.skin)]),
       // Hair has some volume: a cap over the top and a layer down the back.
-      ...(look.hairStyle === 'bald' ? [] : [
+      ...(look.hairStyle === 'bald' || look.hairStyle === 'cropped' ? [] : [
         [{ w: 0.214, d: 0.244, wt: 0.2, dt: 0.23, y0: 0.26, y1: 0.325 }, sides(R.hair, R.hairTop, R.hair)],
         [{ w: 0.2, d: 0.04, wt: 0.21, dt: 0.05, y0: look.hairStyle === 'long' ? -0.06 : 0.09, y1: 0.29, z: -0.11 }, sides(R.hair, R.hair)],
       ]),
@@ -443,19 +506,27 @@ function bodyPlan(look) {
 export class Character {
   // `look`: palette + hair style (see characterTexture); `scale` stretches the
   // whole body (1 = about 1.8 m).
+  // `look.build` makes the body (not the head) slimmer or broader: < 1 or
+  // > 1 scales its width, and its depth by half as much.
   constructor(look, scale = 1) {
     this.texture = characterTexture(look);
     this.parts = [];
     const byName = {};
+    const bx = look.build ?? 1, bz = 1 + (bx - 1) * 0.5;
     for (const p of bodyPlan(look)) {
       const mesh = new Mesh(this.texture);
       for (const [spec, faces] of p.boxes) partBox(mesh, spec, faces);
-      for (let i = 0; i < mesh.positions.length; i++) mesh.positions[i] *= scale;
+      const wide = p.name !== 'head', pos = mesh.positions;
+      for (let i = 0; i < pos.length; i += 3) {
+        pos[i] *= scale * (wide ? bx : 1);
+        pos[i + 1] *= scale;
+        pos[i + 2] *= scale * (wide ? bz : 1);
+      }
       mesh.computeBounds();
       const part = {
         name: p.name,
         parent: p.parent ? byName[p.parent] : null,
-        at: p.at.map((v) => v * scale),
+        at: p.at.map((v, i) => v * scale * (i === 0 ? bx : 1)),
         mesh,
         rot: [0, 0, 0],        // joint angles about X, Y, Z (radians)
         lift: 0,               // extra height (used for the hips bob)

@@ -3,6 +3,8 @@
 //
 //   characters   page 1: your saved characters, and NEW CHARACTER
 //   name         typing a new character's name
+//   look         what the new character looks like (skin, hair, beard...),
+//                beside a preview of them standing in the courtyard
 //   character    page 2: PLAY / CONTINUE, JOIN OTHER GAME, DELETE
 //   join         page 3: invites for this character, and public games
 //   waiting      joining: asked, waiting for the host / connecting
@@ -22,6 +24,7 @@
 
 import { text, textWidth, rgb, hasGlyph } from './font.js';
 import { parseInvite } from './net.js';
+import { OPTIONS, defaultAppearance, randomAppearance, optionName } from './appearance.js';
 import { listSaves, createSave, deleteSave, MAX_SAVES, NAME_MAX, ago, playTimeText } from './saves.js';
 
 const W = 320, H = 240;
@@ -83,18 +86,23 @@ export class Menu {
     canvas.addEventListener('click', (e) => {
       if (!this.active || document.pointerLockElement) return;
       const i = this.itemAt(e);
-      if (i >= 0) { this.focus = i; this.activate(); }
+      if (i < 0) return;
+      this.focus = i;
+      const it = this.items[i];
+      // A row with values: the left part steps back, the rest forward.
+      if (it.change) it.change(this.pointX(e) < it.x + it.w * 0.4 ? -1 : 1);
+      else this.activate();
     });
   }
 
   // --- Pages -----------------------------------------------------------------
 
-  open(page, { keepFocus = false } = {}) {
+  open(page, { keepFocus = false, keepField = false } = {}) {
     if (!this.active) this.snapshotPad();
     this.active = true;
     if (page !== this.page) this.note = '';
     this.page = page;
-    if (page === 'name' || page === 'invite') this.field = '';
+    if ((page === 'name' || page === 'invite') && !keepField) this.field = '';
     this.build();
     if (!keepFocus) this.focus = this.items.findIndex((it) => !it.disabled);
     if (document.pointerLockElement) document.exitPointerLock();
@@ -194,6 +202,21 @@ export class Menu {
         list([{ label: 'BACK', act: () => this.back() }], 62 + Math.max(1, games.length) * 14 + 8, 220, 13);
         break;
       }
+      case 'look': {
+        // One row per option: LEFT / RIGHT (or clicking the < or > half)
+        // steps through its values; A / Enter / a click steps forward.
+        const x = 6, w = 172;
+        OPTIONS.forEach((o, i) => {
+          const change = (d) => { this.look[o.key] = (this.look[o.key] + d + o.values.length) % o.values.length; };
+          items.push({ x, y: 34 + i * 13, w, h: 11, label: o.label, detail: `< ${optionName(this.look, o)} >`, change, act: () => change(1) });
+        });
+        const y = 34 + OPTIONS.length * 13 + 4;
+        [['RANDOM', () => { this.look = randomAppearance(); }],
+          ['CREATE CHARACTER', () => this.create()],
+          ['BACK', () => this.back()]]
+          .forEach(([label, act], i) => items.push({ x, y: y + i * 15, w, h: 13, label, act }));
+        break;
+      }
       case 'invite':
       case 'name':
         GRID.forEach((row, r) => [...row].forEach((ch, c) => items.push({
@@ -215,6 +238,7 @@ export class Menu {
   back() {
     switch (this.page) {
       case 'name': case 'character': this.open('characters'); break;
+      case 'look': this.field = this.newName; this.open('name', { keepField: true }); break;
       case 'join': case 'delete': this.open('character'); break;
       case 'waiting': this.hooks.cancelJoin(); this.open('join'); break;
       case 'pause': this.hooks.resume(); break;
@@ -247,8 +271,10 @@ export class Menu {
     if (this.page === 'name') {
       if (!v) return this.say('TYPE A NAME FIRST');
       if (listSaves().some((s) => s.name === v)) return this.say('THAT NAME IS TAKEN');
-      this.save = createSave(v);
-      this.open('character');
+      // Next: what they look like (a fresh look each time a name is picked).
+      if (this.newName !== v || !this.look) this.look = defaultAppearance();
+      this.newName = v;
+      this.open('look');
     } else if (this.page === 'invite') {
       const inv = parseInvite(v);
       if (!inv) return this.say('TYPE PLAYER ID / CHARACTER, LIKE HYST15/SAUD');
@@ -257,6 +283,15 @@ export class Menu {
       this.field = '';
       this.say(`INVITE SENT TO ${inv.id}/${inv.char}`);
     }
+  }
+
+  // The look is picked: make the character (in plain peasant clothes).
+  create() {
+    if (listSaves().length >= MAX_SAVES) return this.say(`${MAX_SAVES} CHARACTERS MAX`);
+    this.save = createSave(this.newName, { ...this.look });
+    this.look = null;
+    this.newName = '';
+    this.open('character');
   }
 
   // Hosting: someone asks to join (main.js calls this). Requests queue up
@@ -298,6 +333,7 @@ export class Menu {
   move(dx, dy) {
     const cur = this.items[this.focus];
     if (!cur) { this.focus = 0; return; }
+    if (dx && cur.change) { cur.change(dx); return; } // a row with values
     const cx = cur.x + cur.w / 2, cy = cur.y + cur.h / 2;
     let best = -1, bestScore = Infinity, wrap = -1, wrapScore = Infinity;
     this.items.forEach((it, i) => {
@@ -336,15 +372,27 @@ export class Menu {
     }
   }
 
+  pointX(e) {
+    const r = this.canvas.getBoundingClientRect();
+    return (e.clientX - r.left) / r.width * W;
+  }
+
   itemAt(e) {
     const r = this.canvas.getBoundingClientRect();
     const x = (e.clientX - r.left) / r.width * W, y = (e.clientY - r.top) / r.height * H;
     return this.items.findIndex((it) => x >= it.x - 1 && x < it.x + it.w + 1 && y >= it.y - 1 && y < it.y + it.h + 1);
   }
 
+  // The same pad the game reads (gamepad.js): the first with the standard
+  // layout, or any pad, failing that.
   pad() {
-    for (const p of navigator.getGamepads?.() ?? []) if (p && p.connected) return p;
-    return null;
+    let any = null;
+    for (const p of navigator.getGamepads?.() ?? []) {
+      if (!p || !p.connected) continue;
+      if (p.mapping === 'standard') return p;
+      any ??= p;
+    }
+    return any;
   }
 
   padDown(p) {
@@ -370,7 +418,10 @@ export class Menu {
     this.noteTime += dt;
     if (!this.active) return;
     const now = this.padDown(this.pad());
-    const pressed = (i) => now.has(i) && !this.padHeld.has(i);
+    // Compare with last frame's buttons (kept aside before they're replaced,
+    // or nothing would ever count as newly pressed).
+    const prev = this.padHeld;
+    const pressed = (i) => now.has(i) && !prev.has(i);
     this.padHeld = now;
     if (pressed(PAD.A)) this.activate();
     else if (pressed(PAD.B)) this.back();
@@ -406,7 +457,9 @@ export class Menu {
     }
     if (this.items[this.focus]?.disabled) this.focus = this.items.findIndex((it) => !it.disabled);
 
-    dim(renderer, this.page === 'pause' ? 0.5 : 0.62);
+    // The look page darkens only its left side, so the preview stands clear.
+    if (this.page === 'look') { dim(renderer, 0.66, 0, 184); dim(renderer, 0.12, 184, W); }
+    else dim(renderer, this.page === 'pause' ? 0.5 : 0.62);
     const head = (str, y) => text(renderer, str, W / 2, y, 1, C.head, { align: 'center' });
     switch (this.page) {
       case 'characters':
@@ -460,6 +513,10 @@ export class Menu {
       case 'notice':
         text(renderer, this.noticeTitle ?? '', W / 2, 80, 2, C.hi, { align: 'center' });
         break;
+      case 'look':
+        text(renderer, this.newName, 92, 6, 2, C.hi, { align: 'center' });
+        text(renderer, 'CHOOSE HOW THEY LOOK', 92, 24, 1, C.head, { align: 'center' });
+        break;
       case 'name':
         text(renderer, 'NEW CHARACTER', W / 2, 14, 2, C.hi, { align: 'center' });
         head('NAME YOUR CHARACTER', 36);
@@ -480,7 +537,8 @@ export class Menu {
       text(renderer, `PLAYER ID: ${this.hooks.myId()}`, W - 4, 4, 1, C.dim, { align: 'right' });
     }
     this.items.forEach((it, i) => this.drawItem(renderer, it, i === this.focus));
-    if (this.note) text(renderer, this.note, W / 2, 206, 1, this.noteTime < 0.25 && (this.noteTime * 16 & 1) ? C.hi : C.note, { align: 'center' });
+    if (this.page === 'look') text(renderer, 'STARTS IN PLAIN CLOTHES', 92, 212, 1, C.dim, { align: 'center' });
+    if (this.note) text(renderer, this.note, this.page === 'look' ? 92 : W / 2, 206, 1, this.noteTime < 0.25 && (this.noteTime * 16 & 1) ? C.hi : C.note, { align: 'center' });
     text(renderer, this.hint(), W / 2, 226, 1, C.dim, { align: 'center' });
   }
 
@@ -513,6 +571,7 @@ export class Menu {
 
   hint() {
     if (this.typing) return 'TYPE, OR PICK LETTERS - ENTER/START: OK  ESC/B: BACK';
+    if (this.page === 'look') return 'ARROWS/D-PAD: CHOOSE, CHANGE  A: PICK  B: BACK';
     if (this.page === 'request') return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK';
     if (this.page === 'characters') return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK';
     return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK  ESC/B: BACK';
@@ -520,9 +579,11 @@ export class Menu {
 }
 
 // Darken the whole frame (and warm it a touch) so the menu reads over it.
-function dim(renderer, k) {
+function dim(renderer, k, x0 = 0, x1 = W) {
   const c = renderer.color;
   for (let i = 0; i < c.length; i++) {
+    const x = i % W;
+    if (x < x0 || x >= x1) continue;
     const v = c[i];
     const r = (v & 255) * (1 - k), g = ((v >> 8) & 255) * (1 - k * 1.08), b = ((v >> 16) & 255) * (1 - k * 1.12);
     c[i] = rgb(r | 0, Math.max(0, g) | 0, Math.max(0, b) | 0);

@@ -54,6 +54,8 @@ export class Player {
     this.pitch = 0;
     this.bob = 0;           // head-bob phase
     // Body (seen in third person). heading 0 faces +Z, like the NPCs.
+    this.look = PLAYER_LOOK;
+    this.size = 1;          // height scale (see appearance.js)
     this.character = new Character(PLAYER_LOOK);
     // The weapon in hand (an entry of WEAPONS) and its controller, which
     // holds the button logic for that weapon's type (see weapons.js).
@@ -162,6 +164,15 @@ export class Player {
   switchWeapon(step) {
     const i = (WEAPONS.indexOf(this.weapon) + step + WEAPONS.length) % WEAPONS.length;
     this.equip(WEAPONS[i]);
+  }
+
+  // Dress the body in `look` (from appearance.js lookFor), keeping what's
+  // in hand.
+  setLook(look) {
+    this.look = look;
+    this.size = look.size ?? 1;
+    this.character = new Character(look, this.size);
+    this.character.hold(this.weapon.mesh ? this.weapon.mesh() : null, this.weapon.hand);
   }
 
   equip(def) {
@@ -318,7 +329,7 @@ export class Player {
     renderer.drawMesh(blobShadow(), translationXZ(this.x, this.z));
     this.character.pose({
       walk: this.walk, run: this.run, phase: this.phase, time: this.time,
-      headYaw: this.headYaw, headPitch: -this.pitch * 0.45, seed: PLAYER_LOOK.seed,
+      headYaw: this.headYaw, headPitch: -this.pitch * 0.45, seed: this.look.seed,
       attack: this.attack, weapon: this.weapon.pose, block: this.blockAmt,
       aim: this.aimAmt, draw: this.drawAmt, fire: this.control.heat, aimPitch: this.pitch,
       side: this.control.side, flinch: this.flinch * 0.7, fall: this.fall,
@@ -358,7 +369,7 @@ export class Player {
     const back = 0.75 * e;
     return [
       this.x - Math.sin(this.heading) * back,
-      EYE_HEIGHT - (EYE_HEIGHT - 0.25) * e + Math.sin(this.bob) * 0.035 * (1 - thirdBlend),
+      EYE_HEIGHT * this.size - (EYE_HEIGHT * this.size - 0.25) * e + Math.sin(this.bob) * 0.035 * (1 - thirdBlend),
       this.z - Math.cos(this.heading) * back,
     ];
   }

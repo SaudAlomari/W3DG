@@ -80,6 +80,13 @@ export class Puppet {
     this.h = wrap(this.h + wrap(p.h - this.h) * k);
   }
 
+  // Dress them differently (their look arrived or changed): the next pose
+  // puts their weapon back in hand.
+  setCharacter(character) {
+    this.character = character;
+    this.weaponId = null;
+  }
+
   get visible() { return !!this.pose && !this.pose.g; }
 
   draw(renderer, eye) {

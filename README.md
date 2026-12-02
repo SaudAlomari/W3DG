@@ -21,7 +21,12 @@ The game opens on a title menu over the courtyard:
 
 1. **Choose your character**: your saved characters (most recent first) and
    **+ New character**, which asks for a name (type it, or pick letters on
-   the on-screen grid with the mouse, a tap or the gamepad). Up to 8.
+   the on-screen grid with the mouse, a tap or the gamepad), then how they
+   look: skin, hair style and colour, beard, eyes, scar, build, height and
+   tunic colour, beside a preview of them in the courtyard (or RANDOM).
+   New characters start in plain peasant clothes. Up to 8. Characters made
+   before customization keep their old mail and plate. Other players see
+   you as you made yourself.
 2. **Character**: **Play** (or **Continue** once it has a save), **Join other
    game**, **Delete character**.
 3. **Join other game**: paste the invite code the host sent you (Ctrl+V,
