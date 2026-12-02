@@ -1,0 +1,14 @@
+# The W3DG lobby server, a Cloudflare Worker (see worker.js).
+# Deployed by .github/workflows/deploy-lobby.yml when server/ changes on main.
+name = "w3dg-lobby"
+main = "worker.js"
+compatibility_date = "2025-06-01"
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Lobby"]

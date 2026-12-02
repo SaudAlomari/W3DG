@@ -10,11 +10,18 @@
 // connected, the game itself goes straight between the browsers (WebRTC,
 // see net.js).
 //
-// What carries the lobby messages is a "transport". For now there is one
-// that only reaches other tabs of the same browser (BroadcastChannel),
-// which is enough to try everything out on one computer: open the game in
-// two tabs, with ?pid=someone in the address of one of them so the two tabs
-// get different player ids.
+// What carries the lobby messages is a "transport":
+//   ServerTransport  our lobby server on Cloudflare (server/worker.js), over
+//                    a WebSocket. The normal one.
+//   LocalTransport   other tabs of this same browser only. Used when no
+//                    server is set, or with ?lobby=local; handy for trying
+//                    things on one computer.
+// ?lobby=ws://localhost:8787 points at a server running on this computer
+// (cd server && npx wrangler dev). For several tabs in one browser add
+// ?pid=someone so they get different player ids.
+
+// Where the lobby server lives (filled in once it's deployed).
+export const LOBBY_URL = '';
 
 const ID_KEY = 'w3dg.playerId';
 const LETTERS = 'bcdfghjklmnprstvwxyz', VOWELS = 'aeiou';
@@ -37,12 +44,67 @@ export function myPlayerId() {
 
 // Tabs of this browser only.
 export class LocalTransport {
+  get connected() { return true; }
   start(deliver) {
     this.bc = new BroadcastChannel('w3dg-lobby');
     this.bc.onmessage = (e) => deliver(e.data.channel, e.data.msg);
   }
   subscribe() { /* every tab hears everything; the lobby filters */ }
   publish(channel, msg) { this.bc.postMessage({ channel, msg }); }
+}
+
+// Our lobby server. Reconnects by itself if the connection drops; messages
+// sent while it's down are held and sent on reconnect (lobby messages repeat
+// every few seconds anyway).
+export class ServerTransport {
+  constructor(url, id) {
+    this.url = `${url}${url.includes('?') ? '&' : '?'}id=${encodeURIComponent(id)}`;
+    this.queue = [];
+    this.wait = 1;
+    this.connected = false;
+  }
+
+  start(deliver) {
+    this.deliver = deliver;
+    this.open();
+    setInterval(() => { if (this.connected) this.ws.send('ping'); }, 30000);
+  }
+
+  open() {
+    let ws;
+    try { ws = this.ws = new WebSocket(this.url); } catch { return this.retry(); }
+    ws.onopen = () => {
+      this.connected = true;
+      this.wait = 1;
+      for (const m of this.queue.splice(0)) ws.send(m);
+    };
+    ws.onmessage = (e) => {
+      if (e.data === 'pong') return;
+      try { const m = JSON.parse(e.data); this.deliver(m.channel, m.msg); } catch { /* ignore */ }
+    };
+    ws.onclose = () => { this.connected = false; this.retry(); };
+  }
+
+  retry() {
+    setTimeout(() => this.open(), this.wait * 1000);
+    this.wait = Math.min(20, this.wait * 2);
+  }
+
+  subscribe() { /* the server sends us 'pub' and our own 'to/<id>' */ }
+
+  publish(channel, msg) {
+    const data = JSON.stringify({ channel, msg });
+    if (this.connected) this.ws.send(data);
+    else if (this.queue.length < 50) this.queue.push(data);
+  }
+}
+
+// The transport to use (see the top of this file).
+export function pickTransport(id) {
+  const want = new URLSearchParams(location.search).get('lobby');
+  if (want === 'local') return new LocalTransport();
+  const url = want || LOBBY_URL;
+  return url ? new ServerTransport(url, id) : new LocalTransport();
 }
 
 export class Lobby {
@@ -54,6 +116,8 @@ export class Lobby {
     transport.subscribe('pub');
     transport.subscribe(`to/${id}`);
   }
+
+  get connected() { return this.transport.connected; }
 
   onPublic(fn) { this.handlers.public.push(fn); }
   onDirect(fn) { this.handlers.direct.push(fn); }

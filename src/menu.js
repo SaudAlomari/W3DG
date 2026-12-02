@@ -468,7 +468,9 @@ export class Menu {
       case 'join': {
         text(renderer, 'JOIN OTHER GAME', W / 2, 14, 2, C.hi, { align: 'center' });
         head(`OTHERS CAN INVITE YOU AS ${this.hooks.myId()}/${this.save.name}`, 36);
-        if (!this.hooks.games(this.save.name).length) {
+        if (!this.hooks.online()) {
+          text(renderer, 'CONNECTING TO THE LOBBY' + '...'.slice(0, 1 + (this.time * 2 % 3 | 0)), W / 2, 64, 1, C.dim, { align: 'center' });
+        } else if (!this.hooks.games(this.save.name).length) {
           text(renderer, 'NO INVITES OR PUBLIC GAMES YET' + '...'.slice(0, 1 + (this.time * 2 % 3 | 0)), W / 2, 64, 1, C.dim, { align: 'center' });
         }
         break;

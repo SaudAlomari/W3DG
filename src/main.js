@@ -21,7 +21,7 @@ import { Hud } from './hud.js';
 import { Gamepad } from './gamepad.js';
 import { Menu } from './menu.js';
 import { Host, Guest, Seeker } from './net.js';
-import { Lobby, LocalTransport, myPlayerId } from './lobby.js';
+import { Lobby, pickTransport, myPlayerId } from './lobby.js';
 import { Puppet, playerPose, npcPose } from './puppet.js';
 import { Character, PLAYER_LOOK } from './character.js';
 import { storeSave } from './saves.js';
@@ -95,7 +95,7 @@ let sinceSave = 0;       // seconds played since the last save
 const NET_RATE = 1 / 15;            // seconds between pose updates
 const GUEST_COLORS = [[96, 34, 30], [46, 70, 40], [80, 70, 30], [58, 44, 82], [90, 90, 96]];
 const playerId = myPlayerId();
-const lobby = new Lobby(playerId, new LocalTransport());
+const lobby = new Lobby(playerId, pickTransport(playerId));
 const seeker = new Seeker(lobby);    // invites and public games, for joining
 let host = null;                     // a Host, while playing your own world
 let guest = null;                    // a Guest, while joining / joined
@@ -154,6 +154,7 @@ const menu = new Menu(canvas, {
     capture();
   },
   myId: () => playerId,
+  online: () => lobby.connected,
   games: (char) => seeker.list(char),
   // Joining: ask the host of `entry` (an invite or a public game) to let
   // character `save` in.
