@@ -63,11 +63,18 @@ Your character in a world is saved **inside that world**, on the owner's
 account, on the server. You only get it back by going into that world
 again, and each world you play has its own character for you.
 
-In game, **P** (or **Start**) opens the pause menu: Resume, Invite user
+In game, **P** (or gamepad **Select**) opens the pause menu: Resume, Invite user
 (owner), Players, Settings, Save game, Quit to worlds. The game also saves
 on its own every 20 seconds and when the tab is hidden or closed. A save
 holds where you stand and look, your view, the weapon in hand and your
 health, stamina and mana. The NPCs aren't saved yet.
+
+**Tab** (gamepad **Start**, or the ☰ touch button beside ❚❚) opens the game
+menu: tabs along the top for CHARACTER, BAG and MAP. Only MAP works so far;
+the other two say *coming later*. Switch tabs with Q / E or the left / right
+arrows, LT / RT on a gamepad, or by clicking or tapping a tab. Tab, Esc,
+Start, B or the ✕ closes it. The world never stops for the game menu (even
+on your own): you stand still while it's open and can still be attacked.
 
 Menus: arrows or WASD and Enter / Esc, the mouse, or the gamepad (D-pad or
 left stick, A pick, B back, X delete a letter, Start OK).
@@ -143,7 +150,7 @@ wall with gate towers. You can walk into the buildings. There are no
 people yet.
 
 Everyone starts by the well in the village nearest the middle of the
-world. **M** shows the map for now (and the HUD says which region you're
+world. **M** opens the game menu on the map for now (and the HUD says which region you're
 in and the nearest place) while the world is being built; later you'll
 have to find your way.
 
@@ -166,7 +173,8 @@ Click the game screen to capture the mouse; press Esc to let it go.
 | 3              | Toggle distance fog                                |
 | 4              | Toggle ordered dither + 15-bit colour              |
 | P              | Pause menu (resume, invite, players, save, quit to worlds) |
-| M              | World map (for now)                                |
+| Tab            | Game menu (character, bag, map); Q / E switch tabs |
+| M              | Game menu on the map tab (for now)                 |
 
 The **Full screen** button under the game fills the screen with it, kept at
 4:3 with black bars. Esc or the ✕ in the corner leaves. On iPhone, where
@@ -188,7 +196,8 @@ page opens so the browser shows the pad to the game.
 | RT               | Same as left click (hold, release and double-press all work the same) |
 | LT               | Same as right click (block / cancel)           |
 | D-pad left/right | Previous / next weapon                         |
-| Start            | Pause menu                                     |
+| Start            | Game menu (LT / RT switch tabs, B closes)      |
+| Select (Back)    | Pause menu                                     |
 
 ## Weapons
 

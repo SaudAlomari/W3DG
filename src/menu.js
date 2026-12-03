@@ -87,7 +87,7 @@ const LIST_PAGE = 8;  // users shown a page
 const CELL_W = 18, CELL_H = 14, GRID_X = (W - GRID[0].length * CELL_W) / 2, GRID_Y = 92;
 
 // Gamepad (standard mapping).
-const PAD = { A: 0, B: 1, X: 2, START: 9, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 };
+const PAD = { A: 0, B: 1, X: 2, SELECT: 8, START: 9, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 };
 const REPEAT_DELAY = 0.38, REPEAT_RATE = 0.11;
 
 export class Menu {
@@ -815,7 +815,7 @@ export class Menu {
     return now;
   }
 
-  // Buttons already held when the menu opens (e.g. the Start that opened
+  // Buttons already held when the menu opens (e.g. the Select that opened
   // it) don't count until they're let go.
   snapshotPad() {
     this.padHeld = this.padDown(this.pad());
@@ -834,10 +834,12 @@ export class Menu {
     if (pressed(PAD.A)) this.activate();
     else if (pressed(PAD.B)) this.back();
     else if (pressed(PAD.X) && this.typing) this.erase();
-    else if (pressed(PAD.START)) {
+    // Select opened the pause menu, so it closes it too (Start is the game
+    // menu's button, and does nothing here).
+    else if (pressed(PAD.SELECT) && this.page === 'pause') this.hooks.resume();
+    else if (pressed(PAD.START) && this.page !== 'pause') {
       if (this.page === 'login' || this.page === 'register') this.submitAuth();
       else if (this.typing) this.submit();
-      else if (this.page === 'pause') this.hooks.resume();
       else this.activate();
     }
     // Directions repeat while held.

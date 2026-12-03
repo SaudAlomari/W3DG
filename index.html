@@ -114,7 +114,11 @@
     /* Behind the SETTINGS page: seen, not touched (taps go to the menu). */
     #stage .touch.preview, #stage .touch.preview * { pointer-events: none; }
     #stage .touch.preview { opacity: 0.85; }
-    .touch.pause-only > :not(.tpause) { display: none; }
+    .touch.pause-only > :not(.tpause):not(.tgmenu) { display: none; }
+    /* Game menu open: just ❚❚ and ☰; taps elsewhere reach the menu on the canvas. */
+    .touch.gm-open { pointer-events: none; }
+    .touch.gm-open > :not(.tpause):not(.tgmenu) { display: none; }
+    .touch.gm-open .tpause, .touch.gm-open .tgmenu { pointer-events: auto; }
     .touch.aim-only .tblock, .touch.aim-only .trun, .touch.aim-only .tweapon, .touch.aim-only .tview { display: none; }
     .touch .tzone { position: absolute; top: 0; bottom: 0; width: 50%; touch-action: none; }
     .touch .tmove { left: 0; }
@@ -159,7 +163,8 @@
       touch-action: none;
       z-index: 2;
     }
-    .touch .tpause { border-radius: 6px; }
+    .touch .tpause, .touch .tgmenu { border-radius: 6px; }
+    .touch .tgmenu { font-size: calc(var(--u) * 0.36) !important; }
     .touch .tbtn.held { background: rgba(84, 18, 14, 0.75); border-color: #b02c1e; color: #ffeec8; }
     .touch .tbtn.lit { border-color: #d6ac2c; color: #ffeec8; }
     .touch .tattack { z-index: 3; }

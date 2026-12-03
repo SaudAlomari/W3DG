@@ -7,7 +7,9 @@
 //                   comes to where your thumb lands. Any push past a small
 //                   dead zone goes full speed (like WASD), in the
 //                   direction you push.
-//     ❚❚ (top left) pause / menu
+//     ❚❚ (top left) pause menu
+//     ☰  (beside it) game menu (open / close). While it's open only ❚❚ and
+//                   ☰ stay; tap the menu's tabs on the screen itself.
 //
 //   Right side
 //     Drag          anywhere in the right half that isn't a button: look
@@ -29,7 +31,7 @@
 //
 // Pause menu > SETTINGS can turn them on or off on any device and move the
 // right-hand buttons in from the right and bottom edges (settings.js).
-// Switched off, touching the screen in game shows just ❚❚ for 3 seconds.
+// Switched off, touching the screen in game shows just ❚❚ and ☰ for 3 seconds.
 //
 // Only shown on touch screens (and only in game, not over the menus, which
 // you just tap). Everything turns into the same calls the mouse and the
@@ -53,7 +55,7 @@ const touchFirst = () => matchMedia('(hover: none) and (pointer: coarse)').match
 
 export class Touch {
   // `stage` is the box holding the canvas (it's what goes full screen).
-  // `on` has main.js's callbacks: view() and pause().
+  // `on` has main.js's callbacks: view(), pause() and menu().
   constructor(stage, player, on) {
     this.player = player;
     this.on = on;
@@ -83,6 +85,7 @@ export class Touch {
       return e;
     };
     this.pause = b('tpause', '❚❚', 'top-left', 0.5, 0.5, 0.8);
+    this.gmenu = b('tgmenu', '☰', 'top-left', 1.5, 0.5, 0.8);
     this.attack = b('tattack', 'ATTACK', 'right', 0.75, 0.75, 1.5);
     this.block = b('tblock', 'BLOCK', 'right', 2.4, 0.5, 1);
     this.runBtn = b('trun', 'RUN', 'right', 2.1, 2.1, 1);
@@ -152,6 +155,7 @@ export class Touch {
     this.hold(this.weapon, () => player.switchWeapon(1));
     this.hold(this.view, () => on.view());
     this.hold(this.pause, () => on.pause());
+    this.hold(this.gmenu, () => on.menu());
 
     // A touch anywhere turns the controls on (touch-screen laptops); using
     // a real mouse turns them off again.
@@ -169,8 +173,10 @@ export class Touch {
 
   // Each frame from main.js: `show` is false while a menu is up or on the
   // title screen. `preview` shows them without working (behind the
-  // SETTINGS page, so you can see where the buttons go).
-  update(show, preview = false) {
+  // SETTINGS page, so you can see where the buttons go). `gameMenu`: the
+  // game menu is open, so only ❚❚ and ☰ stay and other taps go through to
+  // the menu on the canvas.
+  update(show, preview = false, gameMenu = false) {
     const p = this.player;
     this.inGame = show;
     // Touch controls switched off: a touch on the screen still brings up
@@ -186,6 +192,10 @@ export class Touch {
     this.root.classList.toggle('on', show || preview);
     this.root.classList.toggle('preview', preview);
     this.root.classList.toggle('pause-only', pauseOnly);
+    const gm = show && gameMenu;
+    if (gm && !this.root.classList.contains('gm-open')) this.releaseAll();
+    this.root.classList.toggle('gm-open', gm);
+    this.gmenu.classList.toggle('lit', gm);
     const m = `${settings.right}px ${settings.bottom}px`;
     if (this.margins !== m) {
       this.margins = m;

@@ -1,13 +1,14 @@
-// The world map on screen (M, for now while the world is being built: later
-// you'll have to find your own way). Drawn straight into the frame: the
+// The world map: the MAP tab of the game menu (gamemenu.js; M opens it
+// straight there). For now it shows the whole world while it's being built:
+// later you'll have to find your own way. Drawn straight into the frame: the
 // land shaded by its height, water, rivers, roads, the borders of the
 // regions, the places, and you (the blinking arrow).
 
 import { text, rgb } from './font.js';
 
 const W = 320, H = 240;
-const SIZE = 196;                 // pixels across the map
-const X0 = (W - SIZE) >> 1, Y0 = 22;
+const SIZE = 184;                 // pixels across the map
+const X0 = (W - SIZE) >> 1, Y0 = 21; // under the game menu's tab bar
 
 const BIOME = [[96, 122, 64], [52, 82, 46], [118, 112, 88], [82, 88, 58]];
 const MARK = {
@@ -20,13 +21,10 @@ const MARK = {
 
 export class MapView {
   constructor() {
-    this.open = false;
     this.world = null;
     this.image = null;
     this.time = 0;
   }
-
-  toggle() { this.open = !this.open; }
 
   // Paint the map of `world` once (it never changes).
   paint(world) {
@@ -78,15 +76,9 @@ export class MapView {
   }
 
   draw(renderer, world, player, dt) {
-    if (!this.open) return;
     if (this.world !== world) this.paint(world);
     this.time += dt;
     const c = renderer.color, map = world.map, half = map.half, px = (2 * half) / SIZE;
-    // Darken the game behind it.
-    for (let i = 0; i < W * H; i++) {
-      const v = c[i];
-      c[i] = 0xff000000 | (((v >> 16) & 0xff) >> 2 << 16) | (((v >> 8) & 0xff) >> 2 << 8) | ((v & 0xff) >> 2);
-    }
     // Frame and land.
     for (let j = -2; j < SIZE + 2; j++) for (let i = -2; i < SIZE + 2; i++) {
       const inside = i >= 0 && j >= 0 && i < SIZE && j < SIZE;
@@ -119,9 +111,10 @@ export class MapView {
     dot(sx, sy, 1, on ? rgb(255, 60, 40) : rgb(255, 255, 255));
 
     const where = world.whereIs(player.x, player.z);
-    text(renderer, where.region, W / 2, 6, 1, rgb(240, 220, 170), { align: 'center' });
+    const B = Y0 + SIZE + 4;
+    text(renderer, where.region, W / 2, B, 1, rgb(240, 220, 170), { align: 'center' });
     const near = where.place;
     const line = near ? (where.distance < near.r + 10 ? `IN ${near.name}` : `${Math.round(where.distance)} M FROM ${near.name}`) : '';
-    text(renderer, `${line} - M CLOSES`, W / 2, H - 13, 1, rgb(200, 190, 170), { align: 'center' });
+    text(renderer, line, W / 2, B + 10, 1, rgb(200, 190, 170), { align: 'center' });
   }
 }
