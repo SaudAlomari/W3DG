@@ -98,8 +98,17 @@ a world or save into it, each member only writes their own character, and
 only the owner invites, removes or deletes. Its lobby part keeps track of
 who is running each world and passes the short "let me in" messages that
 set up a direct connection; the game itself then runs straight between
-the browsers (WebRTC). Google's public STUN server tells each browser its
-own internet address. Some strict networks block direct connections.
+the browsers (WebRTC). A public STUN server tells each browser its own
+internet address. Many mobile networks block direct connections, so the
+server can also hand out Cloudflare TURN relays (`GET /turn`): give the
+worker the secrets `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` (a TURN key from
+the Cloudflare dashboard, Realtime > TURN Server). Without them it falls back
+to direct connections only.
+
+Dropped connections: browsers ping the lobby every 5 s and each other
+every second. A host that goes quiet (lost signal, a frozen background tab)
+is let go of after a few seconds, and the others take the world over;
+going in gives up after 50 s at most, with the reason and a RETRY.
 
 The server deploys itself (`.github/workflows/deploy-lobby.yml`) when
 `server/` changes on main, using the repository secrets

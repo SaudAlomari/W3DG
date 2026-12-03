@@ -26,13 +26,45 @@
 //                                                   player is { id, name, s (pose), k (look) };
 //                                                   wp: everyone is paused, so the world is
 //                    { t: 'hit', amount, dx, dz, kind }  something in the world hit you
+//   both ways        { t: 'hb' }               "still here", every second
 //
-// A public STUN server is used so each browser can learn its own address
-// on the internet; no game data goes through it. Some strict networks
-// (offices, some mobile carriers) block direct connections altogether.
+// Staying connected: both sides send 'hb' every second from a timer (it
+// keeps going while the game itself is paused), and each side counts the
+// other as gone after SILENT seconds of hearing nothing at all. Without
+// this a connection that died quietly (a phone losing signal, a frozen
+// background tab) looked open forever, and the players just vanished from
+// each other with nothing saying so.
+//
+// Getting through: a STUN server lets each browser learn its own address on
+// the internet, for a direct connection. Many mobile networks don't allow
+// those, so the server also hands out TURN relays (GET /turn, see
+// server/worker.js) when it has them: the connection then goes through
+// Cloudflare's relay instead. No game data touches our own server either way.
 
-const ICE = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
-const ASK_WAIT = 20;     // seconds a joiner waits for the host
+import { API, account } from './account.js';
+
+const STUN = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+const ASK_WAIT = 12;      // seconds a joiner waits for the host to answer at all
+const CONNECT_WAIT = 25;  // seconds from the host answering to being in
+const SILENT = 10;        // seconds of silence before the other side counts as gone
+const BEAT = 1000;        // ms between 'hb's
+
+// The servers WebRTC may use (STUN, and TURN relays if the server has
+// them), asked for once and kept for a few hours.
+let ice = null, iceAt = 0;
+export function iceServers() {
+  if (!ice || performance.now() - iceAt > 4 * 3600 * 1000) {
+    iceAt = performance.now();
+    const ask = fetch(`${API}/turn`, { headers: { Authorization: `Bearer ${account.token}` } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => (Array.isArray(d?.iceServers) ? d.iceServers : STUN))
+      .catch(() => STUN);
+    // Never hold up a connection on this for more than a few seconds.
+    ice = Promise.race([ask, new Promise((r) => setTimeout(() => r(STUN), 4000))]);
+    ice.then((list) => { if (list === STUN) iceAt = -Infinity; }); // ask again next time
+  }
+  return ice;
+}
 
 function send(ch, msg) {
   if (ch && ch.readyState === 'open') ch.send(JSON.stringify(msg));
@@ -64,6 +96,21 @@ export class Host {
     this.nextNum = 0;      // guests get 1, 2, 3... (stable, for their puppets)
     this.listener = (m) => this.direct(m);
     lobby.onDirect(this.listener);
+    this.beat = setInterval(() => this.check(), BEAT);
+  }
+
+  // Every second: "still here" to everyone in; let go of anyone we haven't
+  // heard from, or who never finished connecting.
+  check() {
+    const now = performance.now();
+    for (const g of [...this.guests]) {
+      if (g.state === 'in') {
+        send(g.ch, { t: 'hb' });
+        if (now - g.heard > SILENT * 1000) this.drop(g);
+      } else if (g.state === 'connecting' && now - g.since > CONNECT_WAIT * 1000) {
+        this.drop(g);
+      }
+    }
   }
 
   get players() { return this.guests.filter((g) => g.state === 'in'); }
@@ -78,7 +125,7 @@ export class Host {
       if (old) this.drop(old); // back again (a dropped connection): start over
       if (!await this.on.member(m.from)) return this.lobby.send(m.from, { t: 'no', why: 'YOU ARE NOT IN THIS WORLD' });
       if (this.closed) return this.lobby.send(m.from, { t: 'no', why: 'THE HOST LEFT', left: true });
-      const g = { id: m.from, name: String(m.char ?? '?').slice(0, 12).toUpperCase(), state: 'connecting', pose: null, ice: [], num: ++this.nextNum, look: m.look ?? null };
+      const g = { id: m.from, name: String(m.char ?? '?').slice(0, 12).toUpperCase(), state: 'connecting', pose: null, ice: [], num: ++this.nextNum, look: m.look ?? null, since: performance.now(), heard: performance.now() };
       this.guests.push(g);
       this.accept(g);
       return;
@@ -92,17 +139,21 @@ export class Host {
 
   // Let them in: set up the direct connection.
   async accept(g) {
-    const pc = g.pc = new RTCPeerConnection({ iceServers: ICE });
+    const servers = await iceServers();
+    if (g.state === 'gone' || this.closed) return;
+    const pc = g.pc = new RTCPeerConnection({ iceServers: servers });
     g.ch = pc.createDataChannel('w3dg');
     g.ch.onopen = () => {
       if (g.state !== 'connecting') return;
       g.state = 'in';
+      g.heard = performance.now();
       send(g.ch, { t: 'welcome' });
       this.on.change();
     };
     g.ch.onmessage = (e) => {
       let m;
       try { m = JSON.parse(e.data); } catch { return; }
+      g.heard = performance.now();
       if (m.t === 'me' && g.state === 'in') g.pose = m.s;
     };
     g.ch.onclose = () => this.drop(g);
@@ -150,6 +201,7 @@ export class Host {
   // Leaving: tell everyone, so one of them takes over.
   closeAll() {
     this.closed = true;
+    clearInterval(this.beat);
     this.lobby.offDirect(this.listener);
     for (const g of [...this.guests]) { send(g.ch, { t: 'kick', ended: true }); this.drop(g); }
   }
@@ -159,9 +211,14 @@ export class Host {
 
 export class Guest {
   // on.welcome()             in
-  // on.end(why, hostLeft)    not let in / removed / lost the connection;
-  //                          hostLeft: the host went (or the connection to
-  //                          them did), so go back in: someone else may run it now
+  // on.connecting()          the host answered: making the connection
+  // on.end(why, how)         not let in / removed / lost the connection. how:
+  //                            'left'      the host went, or the connection to them
+  //                                        did: go back in (someone else may run it now)
+  //                            'silent'    the host never answered: go back in, and
+  //                                        tell the server they look gone
+  //                            'connect'   couldn't make the connection
+  //                            'refused'   not let in
   // on.world(m)              a world update
   // on.hit(h)                something in the world hit us
   constructor(lobby, world, char, look, on) {
@@ -179,26 +236,45 @@ export class Guest {
   ask(host) {
     this.hostId = host;
     this.state = 'asking';
+    iceServers(); // start fetching these now, for when the offer comes
     this.lobby.send(host, { t: 'ask', world: this.world, char: this.char, look: this.look });
-    this.timeout = setTimeout(() => { if (this.state === 'asking') this.end('NO ANSWER FROM WHOEVER IS RUNNING THE WORLD', true); }, ASK_WAIT * 1000);
+    this.since = performance.now();
+    this.beat = setInterval(() => this.check(), BEAT);
+  }
+
+  // Every second: "still here" to the host, and give up on any step that's
+  // taking too long, so going in never just hangs.
+  check() {
+    const t = (performance.now() - this.since) / 1000;
+    if (this.state === 'asking' && t > ASK_WAIT) this.end(`NO ANSWER FROM ${this.hostId}`, 'silent');
+    else if (this.state === 'connecting' && t > CONNECT_WAIT) this.end(`COULDN'T CONNECT TO ${this.hostId} (THEIR NETWORK OR YOURS MAY BLOCK IT)`, 'connect');
+    else if (this.state === 'in') {
+      send(this.ch, { t: 'hb' });
+      if (t > SILENT) this.end(`LOST THE CONNECTION TO ${this.hostId}`, 'left');
+    }
   }
 
   async direct(m) {
     if (m.from !== this.hostId || this.state === 'over' || this.state === 'idle') return;
-    if (m.t === 'no') return this.end(m.why || "COULDN'T JOIN", !!m.left);
+    if (m.t === 'no') return this.end(m.why || "COULDN'T JOIN", m.left ? 'left' : 'refused');
     if (m.t === 'ice') { if (this.pc) addIce(this.pc, this.ice, m.c); else this.ice.push(m.c); return; }
-    if (m.t !== 'offer' || this.pc) return;
-    clearTimeout(this.timeout);
+    if (m.t !== 'offer' || this.pc || this.state !== 'asking') return;
     this.state = 'connecting';
-    const pc = this.pc = new RTCPeerConnection({ iceServers: ICE });
+    this.since = performance.now();
+    this.on.connecting?.();
+    const servers = await iceServers();
+    if (this.state !== 'connecting') return; // gave up meanwhile
+    const pc = this.pc = new RTCPeerConnection({ iceServers: servers });
     pc.ondatachannel = (e) => {
       this.ch = e.channel;
       this.ch.onmessage = (ev) => this.message(ev.data);
-      this.ch.onclose = () => this.end('LOST THE CONNECTION', true);
+      this.ch.onclose = () => this.end(`LOST THE CONNECTION TO ${this.hostId}`, 'left');
     };
     pc.onicecandidate = (e) => { if (e.candidate) this.lobby.send(this.hostId, { t: 'ice', c: e.candidate.toJSON() }); };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed') this.end(`COULDN'T CONNECT TO ${this.hostId} (A STRICT NETWORK?)`, false);
+      if (pc.connectionState !== 'failed') return;
+      if (this.state === 'in') this.end(`LOST THE CONNECTION TO ${this.hostId}`, 'left');
+      else this.end(`COULDN'T CONNECT TO ${this.hostId} (THEIR NETWORK OR YOURS MAY BLOCK IT)`, 'connect');
     };
     try {
       await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
@@ -206,15 +282,16 @@ export class Guest {
       await pc.setLocalDescription(await pc.createAnswer());
       this.lobby.send(this.hostId, { t: 'answer', sdp: pc.localDescription.sdp });
     } catch {
-      this.end(`COULDN'T CONNECT TO ${this.hostId}`, false);
+      this.end(`COULDN'T CONNECT TO ${this.hostId}`, 'connect');
     }
   }
 
   message(data) {
     let m;
     try { m = JSON.parse(data); } catch { return; }
+    this.since = performance.now(); // heard from them (see check)
     if (m.t === 'welcome' && this.state === 'connecting') { this.state = 'in'; this.on.welcome(); }
-    else if (m.t === 'kick') this.end('THE HOST LEFT', true);
+    else if (m.t === 'kick') this.end('THE HOST LEFT', 'left');
     else if (m.t === 'world' && this.state === 'in') this.on.world(m);
     else if (m.t === 'hit' && this.state === 'in') this.on.hit(m);
   }
@@ -223,10 +300,10 @@ export class Guest {
     if (this.state === 'in') send(this.ch, { t: 'me', s });
   }
 
-  end(why, hostLeft) {
+  end(why, how) {
     if (this.state === 'over') return;
     this.close();
-    this.on.end(why, hostLeft);
+    this.on.end(why, how);
   }
 
   // Leave quietly (cancel, or leaving the game ourselves).
@@ -239,7 +316,7 @@ export class Guest {
   close() {
     this.state = 'over';
     this.lobby.offDirect(this.listener);
-    clearTimeout(this.timeout);
+    clearInterval(this.beat);
     try { this.ch?.close(); } catch { /* already */ }
     try { this.pc?.close(); } catch { /* already */ }
   }
