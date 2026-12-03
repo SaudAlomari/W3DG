@@ -130,3 +130,75 @@ export function reedTexture(seed = 201) {
     return [112 * g, 118 * g, 66 * g];
   });
 }
+
+// --- Villages ---------------------------------------------------------------
+
+// A dirt road: packed brown earth, wheel ruts, a few pebbles.
+export function roadTexture(seed = 211) {
+  return paint(seed, (u, v, x, y) => {
+    const n = fbm(u, v, 4, seed), clump = fbm(u, v, 8, seed + 3);
+    let g = 0.78 + (n - 0.5) * 0.45 + (clump - 0.5) * 0.2;
+    const pebble = hash(x >> 1, y >> 1, seed) > 0.93;
+    if (pebble) return [118 * g, 112 * g, 100 * g];
+    return [104 * g, 84 * g, 60 * g];
+  });
+}
+
+// Thatch: straw in bundles running down the roof (v), darker with age.
+export function thatchTexture(seed = 221) {
+  return paint(seed, (u, v, x, y) => {
+    const straw = hash(x, y >> 3, seed);
+    const course = (y % 16) / 16;
+    const old = fbm(u, v, 4, seed + 4);
+    let g = 0.6 + straw * 0.35 + course * 0.25 - Math.max(0, old - 0.55) * 0.8;
+    if (y % 16 === 15) g *= 0.6;
+    return [118 * g, 98 * g, 58 * g];
+  });
+}
+
+// Timber frame: dark oak beams (posts, a rail and a brace) over pale,
+// stained wattle and daub.
+export function timberTexture(seed = 231) {
+  return paint(seed, (u, v, x, y) => {
+    const n = fbm(u, v, 4, seed), grime = fbm(u, v, 2, seed + 7);
+    const post = x < 6 || x >= 58, rail = y >= 28 && y < 34, top = y < 5;
+    const brace = Math.abs((x - 6) - (y - 34) * 1.7) < 4 && y >= 34 && x < 58;
+    if (post || rail || top || brace) {
+      const g = 0.55 + hash(x >> 2, y, seed) * 0.15 + (n - 0.5) * 0.3;
+      return [70 * g, 50 * g, 34 * g];
+    }
+    const g = 0.82 + (n - 0.5) * 0.3 - Math.max(0, grime - 0.5) * 0.5 - (y / 64) * 0.12;
+    return [164 * g, 152 * g, 126 * g];
+  });
+}
+
+// A dark doorway or the black of a deep place.
+export function darkTexture(seed = 241) {
+  return paint(seed, (u, v, x, y) => {
+    const g = 0.6 + hash(x, y, seed) * 0.4;
+    return [14 * g, 12 * g, 12 * g];
+  });
+}
+
+// Iron: dark, pitted, a little rust.
+export function ironTexture(seed = 251) {
+  return paint(seed, (u, v, x, y) => {
+    const n = fbm(u, v, 4, seed), rust = Math.max(0, fbm(u, v, 2, seed + 5) - 0.55) * 2;
+    const g = 0.7 + (n - 0.5) * 0.5 + (hash(x, y, seed) - 0.5) * 0.15;
+    return [(46 + rust * 50) * g, (46 + rust * 20) * g, 50 * g];
+  });
+}
+
+// Cobbles: rounded grey stones packed in rows, dark earth between.
+export function cobbleTexture(seed = 261) {
+  return paint(seed, (u, v, x, y) => {
+    const row = y >> 3, off = (row & 1) * 4;
+    const cx = (x + off) >> 3, lx = (x + off) & 7, ly = y & 7;
+    const edge = Math.max(Math.abs(lx - 3.5), Math.abs(ly - 3.5));
+    const n = fbm(u, v, 4, seed);
+    if (edge > 3) return [44 * (0.8 + n * 0.4), 40 * (0.8 + n * 0.4), 34];
+    const tint = hash(cx, row, seed);
+    const g = (0.7 + tint * 0.35 + (n - 0.5) * 0.3) * (edge > 2.4 ? 0.8 : lx + ly < 5 ? 1.12 : 1);
+    return [100 * g, 98 * g, 92 * g];
+  });
+}

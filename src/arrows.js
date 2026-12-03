@@ -17,6 +17,7 @@ import { multiply, translation, rotationY } from './math.js';
 import { transformPoint } from './character.js';
 import { strike } from './combat.js';
 import { groundY } from './terrain.js';
+import { nearestOnBox } from './collide.js';
 
 export const GRAVITY = 9.8;
 const STEP = 0.08;          // metres between collision checks along the path
@@ -41,7 +42,7 @@ export function pointHit(p, scene, bodies, ignore = null) {
     if (y > (c.h ?? Infinity)) continue;
     if (c.type === 'circle') {
       if ((x - c.x) ** 2 + (z - c.z) ** 2 < c.r * c.r) return { world: true };
-    } else if (x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1) {
+    } else if (nearestOnBox(c, x, z)[2]) {
       return { world: true };
     }
   }

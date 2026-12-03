@@ -118,6 +118,35 @@ The server deploys itself (`.github/workflows/deploy-lobby.yml`) when
 needs their own browser (or private window), since the login is kept per
 browser.
 
+## The world
+
+Every world is grown from its seed, so everyone in it walks the same land.
+It's about 4 km across, ringed by mountains. First the **world map** is
+worked out (`src/worldmap.js`):
+
+- **Regions**: 7 to 9 named lands (*Ashland*, *The Crow March*...), with
+  wandering borders.
+- **Rivers** run downhill from the hills into the lakes and marshes, wider
+  the more land drains into them, always shallow enough to wade. Where
+  a river has nowhere lower to go, there's a lake.
+- **Places**, each with a name: 2 or 3 walled **cities**, 12 **villages**,
+  8 **ruins**, 6 **dungeons** (sealed for now) and 4 **stone circles**.
+- **Roads** join the cities and villages along the easiest ground, with
+  wooden **bridges** where they cross a river.
+
+The land is then made in 16 m chunks round you as you go: roads levelled
+and laid in dirt, river channels cut and filled, and level ground for each
+place with its buildings on it (`src/village.js`): cottages, longhouses,
+barns, a smithy, a chapel and a tavern round each village square with its
+well, and in cities tall townhouses, market stalls, cobbles and a stone
+wall with gate towers. You can walk into the buildings. There are no
+people yet.
+
+Everyone starts by the well in the village nearest the middle of the
+world. **M** shows the map for now (and the HUD says which region you're
+in and the nearest place) while the world is being built; later you'll
+have to find your way.
+
 ## Controls (test scene)
 
 Click the game screen to capture the mouse; press Esc to let it go.
@@ -137,6 +166,7 @@ Click the game screen to capture the mouse; press Esc to let it go.
 | 3              | Toggle distance fog                                |
 | 4              | Toggle ordered dither + 15-bit colour              |
 | P              | Pause menu (resume, invite, players, save, quit to worlds) |
+| M              | World map (for now)                                |
 
 The **Full screen** button under the game fills the screen with it, kept at
 4:3 with black bars. Esc or the ✕ in the corner leaves. On iPhone, where
@@ -219,7 +249,14 @@ start a fight between NPCs.
 - `src/math.js`: matrix helpers
 - `src/texture.js`: procedural textures
 - `src/mesh.js`: models built from code (boxes, prisms, panels split into small quads)
-- `src/scene.js`: the current test scene (layout, objects, colliders)
+- `src/terrain.js`: the land of a world, made in chunks round you (heights, biomes, water, what grows, the buildings), and what you can bump into
+- `src/noise.js`: seeded noise shared by the land and the map
+- `src/worldmap.js`: the world map from the seed (regions, rivers, lakes, places, roads, bridges)
+- `src/names.js`: names for places and regions
+- `src/village.js`: buildings and props made of blocks, and how each kind of place is laid out
+- `src/mapview.js`: the map on screen (M)
+- `src/naturetex.js`: textures for the outdoors and the villages
+- `src/sky.js`: day and night, rain and storms
 - `src/player.js`: player movement, mouse look and the player's visible body
 - `src/camera.js`: the three views (first person, locked shoulder cam, free chase cam); third-person cameras pull in to avoid walls
 - `src/sword.js`: the sword model and its painted texture

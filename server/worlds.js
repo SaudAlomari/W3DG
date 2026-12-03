@@ -109,7 +109,7 @@ function cleanState(s) {
   if (!s || typeof s !== 'object') return null;
   const num = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : 0);
   return {
-    x: num(s.x, -500, 500), z: num(s.z, -500, 500), yaw: num(s.yaw, -100, 100), pitch: num(s.pitch, -2, 2),
+    x: num(s.x, -2010, 2010), z: num(s.z, -2010, 2010), yaw: num(s.yaw, -100, 100), pitch: num(s.pitch, -2, 2),
     view: VIEWS.includes(s.view) ? s.view : 'first',
     weapon: /^[a-z0-9_-]{1,16}$/.test(s.weapon ?? '') ? s.weapon : 'sword',
     health: num(s.health, 0, 1000), stamina: num(s.stamina, 0, 1000), mana: num(s.mana, 0, 1000),

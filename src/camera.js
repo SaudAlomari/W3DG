@@ -18,6 +18,14 @@
 // cutting, so you see yourself step out of (or into) your own head.
 
 import { groundY } from './terrain.js';
+import { nearestOnBox } from './collide.js';
+
+// Is (x, z) under a ceiling ({ x0, z0, x1, z1 } or turned: { x, z, hx, hz, c, s })?
+function underCeiling(c, x, z) {
+  if (c.hx === undefined) return x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1;
+  const dx = x - c.x, dz = z - c.z;
+  return Math.abs(dx * c.c + dz * c.s) < c.hx && Math.abs(-dx * c.s + dz * c.c) < c.hz;
+}
 
 // Camera offsets from the head, per third-person view (metres).
 const FREE = { back: 2.7, side: 0.55, up: 0.3 };
@@ -124,12 +132,12 @@ function blocked(x, y, z, fromY, scene) {
       const min = c.r + RADIUS;
       if ((x - c.x) ** 2 + (z - c.z) ** 2 < min * min) return true;
     } else {
-      const cx = Math.max(c.x0, Math.min(x, c.x1)), cz = Math.max(c.z0, Math.min(z, c.z1));
-      if ((x - cx) ** 2 + (z - cz) ** 2 < RADIUS * RADIUS) return true;
+      const [cx, cz, inside] = nearestOnBox(c, x, z);
+      if (inside || (x - cx) ** 2 + (z - cz) ** 2 < RADIUS * RADIUS) return true;
     }
   }
   for (const c of scene.ceilings) {
-    if (fromY < c.y && y + RADIUS > c.y && x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1) return true;
+    if (fromY < c.y && y + RADIUS > c.y && underCeiling(c, x, z)) return true;
   }
   return false;
 }

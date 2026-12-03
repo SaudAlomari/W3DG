@@ -32,6 +32,7 @@ import { blobShadow, translationXZ } from './npc.js';
 import { getWorld, saveCharacter, saveOnExit } from './worlds.js';
 import './fullscreen.js';
 import { Touch } from './touch.js';
+import { MapView } from './mapview.js';
 
 const canvas = document.getElementById('screen');
 const renderer = new Renderer(canvas);
@@ -53,6 +54,7 @@ const view = new ViewCamera();
 const arrows = new Arrows();
 const hud = new Hud();
 const gamepad = new Gamepad();
+const mapView = new MapView();
 
 // The cast (see npc.js): nobody for now, while the world itself is built.
 // (new NPC(look, x, z, heading, size, 'weak' | 'defensive' | 'hostile'))
@@ -429,7 +431,7 @@ function enterLand(world) {
 }
 
 // Inside the world's edge (mountains rise there, and this is the wall).
-const LIMIT = WORLD_HALF - 40; // 500 m: as far as a save can hold
+const LIMIT = WORLD_HALF - 40; // 2008 m: as far as a save can hold
 function keepInside(b) {
   b.x = Math.max(-LIMIT, Math.min(LIMIT, b.x));
   b.z = Math.max(-LIMIT, Math.min(LIMIT, b.z));
@@ -499,6 +501,16 @@ async function saveGame(onExit = false) {
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveGame(); });
 window.addEventListener('pagehide', () => saveGame(true));
 
+// Where you are, for the HUD (for now, while the world is being built).
+let whereAt = null, whereCache = '';
+function whereText() {
+  if (whereAt && Math.hypot(whereAt[0] - player.x, whereAt[1] - player.z) < 4) return whereCache;
+  whereAt = [player.x, player.z];
+  const w = scene.whereIs(player.x, player.z), p = w.place;
+  const near = !p ? '' : w.distance < p.r + 10 ? `in ${p.name} (${p.kind})` : `${Math.round(w.distance)} m from ${p.name} (${p.kind})`;
+  return (whereCache = `${w.region} · ${near}`);
+}
+
 function updateHud(fps) {
   if (mode === 'title') {
     hudText.innerHTML = '<span class="dim">mouse, keyboard, gamepad or touch · worlds and saves are kept on the server</span>';
@@ -515,6 +527,7 @@ function updateHud(fps) {
     (netNote ? `<span style="color:#f97">${netNote}</span><br>` : '') +
     Object.entries(toggles).map(([c, n]) => flag(c, n)).join(' ') +
     ` <span class="dim">[5] weather: ${sky.weatherName}${sky.forced || isGuest() ? '' : ' (auto)'} · [6] +2h · ${sky.clockText}</span><br>` +
+    `<span class="dim">${whereText()} · [M] map</span><br>` +
     ` <span class="dim">[V] view ${VIEWS.indexOf(view.mode) + 1}: ${VIEW_NAMES[view.mode]} · [Q] ${player.weapon.name} · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
     (touch.wanted ? `<br><span class="dim">touch: left thumb move · ❚❚ pause · drag right side to look · ATTACK ${player.weapon.type === 'melee' ? 'swing' : 'hold + drag to aim, let go to ' + (player.weapon.type === 'rapid' ? 'lower (let go and tap again quickly to breathe fire)' : 'shoot') + ', drop on ✕ to cancel'}</span>` : '') +
     (gamepad.connected ? `<br><span class="dim">pad: L-stick move (L3 run) · R-stick look · RT ${player.weapon.type === 'melee' ? 'attack' : 'aim / fire'} · LT block · D-pad ◄► weapon · R3 view · Start pause</span>` : '') +
@@ -528,6 +541,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'KeyV' && !e.repeat && !menu.active) cycleView();
   else if (e.code === 'Digit5' && !e.repeat && mode === 'game') changeWeather();
   else if (e.code === 'Digit6' && !e.repeat && mode === 'game') skipTime();
+  else if (e.code === 'KeyM' && !e.repeat && mode === 'game' && !menu.active) mapView.toggle();
 });
 
 // Testing the sky: [5] picks the weather (clear, rain, storm, then back to
@@ -727,6 +741,7 @@ function frame(now) {
   sky.drawRain(renderer, eye, paused ? 0 : dt);
   for (const p of others.values()) p.label(renderer);
   if (!menu.active) hud.draw(renderer, player, asGuest ? [] : npcs);
+  if (!menu.active) mapView.draw(renderer, scene, player, dt);
   if (control.reticle && player.alive && !paused) reticle(control.reticle);
   menu.draw(renderer);
   finish(dt);
@@ -741,14 +756,14 @@ function finish(dt) {
   requestAnimationFrame(frame);
 }
 
-// Behind the title menu: the camera drifts slowly round the standing
-// stones of the title screen's own world, under its sky.
+// Behind the title menu: the camera drifts slowly round the well in the
+// middle of the title screen's own world's first village, under its sky.
 function titleFrame(dt) {
   time += dt;
   sky.tick(dt);
   if (menu.page === 'look' && menu.look) { previewFrame(dt); return; }
-  const a = time * 0.06 + 0.6, r = 10.5;
-  const sx = scene.spawn.x, sz = scene.spawn.z;
+  const a = time * 0.06 + 0.6, r = 6.5;
+  const sx = scene.home.x, sz = scene.home.z;
   const eye = [sx + Math.sin(a) * r, 0, sz + Math.cos(a) * r];
   eye[1] = groundY(eye[0], eye[2]) + 3.2;
   scene.update(eye[0], eye[2], renderer.fog.far, eye[0], eye[2], 3);
@@ -764,10 +779,10 @@ function titleFrame(dt) {
   finish(dt);
 }
 
-// NEW CHARACTER's look page: the character being made stands among the
-// standing stones, turning slowly from side to side, on the right of the
+// NEW CHARACTER's look page: the character being made stands on the
+// village square, turning slowly from side to side, on the right of the
 // screen (the options are on the left). Rebuilt whenever an option changes.
-const PREVIEW = { x: 0.5, z: 1.5 };
+const PREVIEW = { x: 0, z: 0 };
 let preview = null;      // { appearance, character }
 let previewTurn = 0;
 function previewFrame(dt) {
@@ -776,6 +791,7 @@ function previewFrame(dt) {
     preview = { appearance: a, character: dress(a) };
   }
   previewTurn += dt * 0.4;
+  PREVIEW.x = scene.home.x + 3.6; PREVIEW.z = scene.home.z - 1.2;
   const c = preview.character, s = c.scale;
   const gy = groundY(PREVIEW.x, PREVIEW.z);
   const eye = [PREVIEW.x - 0.85, gy + 1.2 * s + 0.05, PREVIEW.z + 2.3];
@@ -797,4 +813,14 @@ function previewFrame(dt) {
 requestAnimationFrame(frame);
 
 // Small hook for automated checks: lets a test place the camera directly.
-window.__w3dg = { player, renderer, get scene() { return scene; }, sky, npcs, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; } };
+window.__w3dg = {
+  // Walk straight into the land of a world with this seed, offline (tests).
+  testWorld(seed) {
+    enterLand({ seed });
+    applySave(null);
+    mode = 'game';
+    menu.close();
+    player.frozen = false;
+  },
+  mapView,
+  player, renderer, get scene() { return scene; }, sky, npcs, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; } };
