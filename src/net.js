@@ -185,7 +185,8 @@ export class Host {
   broadcast(hostPose, npcs, wp, env) {
     const all = [{ id: 0, name: this.name, s: hostPose, k: this.look }, ...this.players.map((g) => ({ id: g.num, name: g.name, s: g.pose, k: g.look }))];
     for (const g of this.players) {
-      send(g.ch, { t: 'world', players: all.filter((p) => p.id !== g.num && p.s), npcs, wp: !!wp, env });
+      // `npcs` may be a function of the guest (only those near them).
+      send(g.ch, { t: 'world', players: all.filter((p) => p.id !== g.num && p.s), npcs: typeof npcs === 'function' ? npcs(g) : npcs, wp: !!wp, env });
     }
   }
 

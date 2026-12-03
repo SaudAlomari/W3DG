@@ -34,6 +34,12 @@ import './fullscreen.js';
 import { Touch } from './touch.js';
 import { MapView } from './mapview.js';
 import { GameMenu } from './gamemenu.js';
+import { Society } from './society.js';
+import { Knowledge } from './knowledge.js';
+import { Bag, useItem, itemName, itemAbout } from './items.js';
+import { Talk } from './talk.js';
+import { Secrets } from './secrets.js';
+import { text as drawText, rgb } from './font.js';
 
 const canvas = document.getElementById('screen');
 const renderer = new Renderer(canvas);
@@ -61,10 +67,25 @@ const mapView = new MapView();
 const gameMenu = new GameMenu(canvas, mapView);
 gameMenu.onClose = () => closeGameMenu();
 
-// The cast (see npc.js): nobody for now, while the world itself is built.
-// (new NPC(look, x, z, heading, size, 'weak' | 'defensive' | 'hostile'))
-const npcs = [];
-const bodies = [player, ...npcs];
+// The cast: the people of the world near the players (society.js), and
+// whatever else lives near them. Whoever runs the world runs them.
+const clock = () => {
+  const t = sky.clock();
+  return { hour: sky.tod * 24, day: Math.floor(t / DAY), hours: t / 60, wet: sky.rain > 0.35 };
+};
+let society = new Society(scene, clock);
+society.player = player;
+society.onRemove = (n) => arrows.drop(n.character);
+let npcs = society.npcs;
+let bodies = [player];
+// What this character knows of the world and carries (kept in their save).
+let knowledge = new Knowledge(scene.map);
+const bag = new Bag();
+let secrets = null;      // the world's secrets (made when going into it)
+let rumours = [];
+const talk = new Talk(canvas);
+let torch = 0;           // seconds of torchlight left
+const NO_COLLIDERS = [];
 const playerCollider = { type: 'circle', x: 0, z: 0, r: 0.35 };
 
 // Number keys toggle PS1 effects so the director can compare looks.
@@ -73,6 +94,7 @@ const toggles = { Digit1: 'jitter', Digit2: 'affine', Digit3: 'fog', Digit4: 'di
 const hudText = document.getElementById('hud');
 let paused = false;      // a menu is up (or a test froze the world)
 let testPause = false;
+let testCam = null;     // { eye, at }: a test's camera, overriding the view
 
 // --- Title menu, worlds and the pause menu (see menu.js, worlds.js) -------
 //
@@ -127,7 +149,7 @@ let tries = 0;
 let netNote = '', netNoteUntil = 0; // a line under the game for a few seconds
 let netTimer = 0;
 const others = new Map();           // id -> Puppet: the other players
-const npcPuppets = npcs.map((n) => new Puppet(n.character, n.seed));
+const npcPuppets = new Map();       // as a guest: NPC id -> Puppet
 const otherColliders = () => [...others.values()].filter((p) => p.visible && !p.pose.fa).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.35 }));
 const isGuest = () => !!guest && guest.state === 'in';
 let worldPaused = false;            // as a guest: the host says everyone is paused
@@ -199,14 +221,36 @@ function hostTick() {
   }
   for (const id of others.keys()) if (!host.players.some((g) => g.num === id)) others.delete(id);
   for (const id of remotes.keys()) if (!others.has(id)) remotes.delete(id);
-  if (host.players.length) host.broadcast(playerPose(player), npcs.map(npcPose), everyonePaused(), sky.env());
+  if (host.players.length) {
+    // Each guest gets the NPCs near them.
+    const poses = npcs.map((n) => [n, { ...npcPose(n), i: n.id, k: n.kindKey }]);
+    host.broadcast(playerPose(player), (g) => {
+      const at = g.pose;
+      if (!at) return [];
+      return poses.filter(([n]) => (n.x - at.x) ** 2 + (n.z - at.z) ** 2 < 46 * 46).map(([, q]) => q);
+    }, everyonePaused(), sky.env());
+  }
 }
 
 function guestWorld(m) {
   const seen = new Set();
   for (const pl of m.players ?? []) { seen.add(pl.id); otherPlayer(pl.id, pl.name, pl.k).set(pl.s); }
   for (const id of others.keys()) if (!seen.has(id)) others.delete(id);
-  (m.npcs ?? []).forEach((pose, i) => npcPuppets[i]?.set(pose));
+  const seenNpcs = new Set();
+  for (const pose of Array.isArray(m.npcs) ? m.npcs : []) {
+    if (!Number.isInteger(pose?.i)) continue;
+    seenNpcs.add(pose.i);
+    let pp = npcPuppets.get(pose.i);
+    if (!pp) {
+      const body = society.bodyFor(pose.i, pose.k);
+      if (!body) continue;
+      npcPuppets.set(pose.i, pp = new Puppet(body, pose.i % 997));
+      pp.id = pose.i;
+      pp.person = society.people.person(pose.i);
+    }
+    pp.set(pose);
+  }
+  for (const id of npcPuppets.keys()) if (!seenNpcs.has(id)) npcPuppets.delete(id);
   worldPaused = !!m.wp;
   if (m.env && typeof m.env === 'object') sky.set(m.env);
 }
@@ -301,13 +345,8 @@ setInterval(() => {
 // from where we last saw them.
 function runWorld() {
   const { world, char } = current;
-  if (mode === 'game') {
-    npcs.forEach((n, i) => {
-      const p = npcPuppets[i];
-      if (p.pose && !p.pose.dead) { n.x = p.x; n.z = p.z; n.heading = p.h; }
-    });
-    say('THE HOST LEFT: YOU ARE RUNNING THE WORLD NOW');
-  }
+  if (mode === 'game') say('THE HOST LEFT: YOU ARE RUNNING THE WORLD NOW');
+  npcPuppets.clear();
   others.clear();
   remotes.clear();
   host = new Host(lobby, world.id, char.name, cleanAppearance(char.look), {
@@ -452,7 +491,15 @@ function enterLand(world) {
   if (scene.seed !== seed >>> 0) {
     scene = new World(seed);
     setWorld(scene);
+    society.clear();
+    society = new Society(scene, clock);
+    society.player = player;
+    society.onRemove = (n) => arrows.drop(n.character);
+    npcs = society.npcs;
   }
+  secrets = new Secrets(scene, society.people);
+  rumours = secrets.rumours();
+  knowledge = new Knowledge(scene.map);
   player.spawn = scene.spawn;
   sky.setSeed(seed);
 }
@@ -481,7 +528,20 @@ function unstick() {
 // Put the player where their character was saved (or at the spawn
 // point, fresh: `st` is null for a new character).
 function applySave(st) {
+  bag.load(st?.bag);
+  knowledge = new Knowledge(scene.map);
+  knowledge.load(st?.know);
+  // Where you wake up: your inn (or where you first woke up). A new
+  // character starts in a village picked at random, knowing nothing else.
+  const home = st?.home && Number.isFinite(st.home.x) ? st.home : null;
+  if (home) player.spawn = { x: home.x, z: home.z, yaw: home.yaw ?? 0, place: home.place };
+  else {
+    const towns = scene.map.places.filter((p) => p.kind === 'village');
+    const start = towns[Math.floor(Math.random() * towns.length)] ?? scene.home;
+    player.spawn = scene.spawnAt(start, Math.random() * Math.PI * 2);
+  }
   player.respawn();
+  knowledge.visit(player.x, player.z);
   if (!st) return;
   player.x = st.x; player.z = st.z;
   keepInside(player);
@@ -504,6 +564,8 @@ function snapshot() {
     yaw: dead ? p.spawn.yaw : p.yaw, pitch: dead ? 0 : p.pitch,
     view: view.mode, weapon: p.weapon.id,
     health: dead ? s.max.health : s.health, stamina: dead ? s.max.stamina : s.stamina, mana: dead ? s.max.mana : s.mana,
+    home: { x: p.spawn.x, z: p.spawn.z, yaw: p.spawn.yaw, place: p.spawn.place ?? -1 },
+    bag: bag.save(), know: knowledge.save(),
   };
 }
 
@@ -533,7 +595,7 @@ let whereAt = null, whereCache = '';
 function whereText() {
   if (whereAt && Math.hypot(whereAt[0] - player.x, whereAt[1] - player.z) < 4) return whereCache;
   whereAt = [player.x, player.z];
-  const w = scene.whereIs(player.x, player.z), p = w.place;
+  const w = scene.whereIs(player.x, player.z), p = w.place && knowledge.knows(w.place.id) ? w.place : null;
   const near = !p ? '' : w.distance < p.r + 10 ? `in ${p.name} (${p.kind})` : `${Math.round(w.distance)} m from ${p.name} (${p.kind})`;
   return (whereCache = `${w.region} · ${near}`);
 }
@@ -554,7 +616,7 @@ function updateHud(fps) {
     (netNote ? `<span style="color:#f97">${netNote}</span><br>` : '') +
     Object.entries(toggles).map(([c, n]) => flag(c, n)).join(' ') +
     ` <span class="dim">[5] weather: ${sky.weatherName}${sky.forced || isGuest() ? '' : ' (auto)'} · [6] +2h · ${sky.clockText}</span><br>` +
-    `<span class="dim">${whereText()} · [Tab] game menu · [M] map</span><br>` +
+    `<span class="dim">${whereText()} · [E] talk / read / use · [Tab] game menu · [M] map</span><br>` +
     ` <span class="dim">[V] view ${VIEWS.indexOf(view.mode) + 1}: ${VIEW_NAMES[view.mode]} · [Q] ${player.weapon.name} · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
     (touch.wanted ? `<br><span class="dim">touch: left thumb move · ❚❚ pause · ☰ game menu · drag right side to look · ATTACK ${player.weapon.type === 'melee' ? 'swing' : 'hold + drag to aim, let go to ' + (player.weapon.type === 'rapid' ? 'lower (let go and tap again quickly to breathe fire)' : 'shoot') + ', drop on ✕ to cancel'}</span>` : '') +
     (gamepad.connected ? `<br><span class="dim">pad: L-stick move (L3 run) · R-stick look · RT ${player.weapon.type === 'melee' ? 'attack' : 'aim / fire'} · LT block · D-pad ◄► weapon · R3 view · Start game menu · Select pause</span>` : '') +
@@ -569,6 +631,14 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Digit5' && !e.repeat && mode === 'game') changeWeather();
   else if (e.code === 'Digit6' && !e.repeat && mode === 'game') skipTime();
   else if (mode !== 'game' || menu.active) return;
+  else if (talk.open) {
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') talk.move(-1);
+    else if (e.code === 'ArrowDown' || e.code === 'KeyS') talk.move(1);
+    else if ((e.code === 'KeyE' || e.code === 'Enter' || e.code === 'Space') && !e.repeat) talk.choose();
+    else if (e.code === 'Escape' || e.code === 'Tab') { e.preventDefault(); talk.close(); }
+    return;
+  }
+  else if (e.code === 'KeyE' && !e.repeat && !gameMenu.open) use();
   else if (e.code === 'Tab') { e.preventDefault(); if (!e.repeat) toggleGameMenu(); }
   else if (e.code === 'KeyM' && !e.repeat) {
     if (!gameMenu.open) openGameMenu('map');
@@ -578,6 +648,11 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Escape') closeGameMenu();
   else if (e.code === 'KeyQ' || e.code === 'ArrowLeft') gameMenu.step(-1);
   else if (e.code === 'KeyE' || e.code === 'ArrowRight') gameMenu.step(1);
+  else if (gameMenu.tabId === 'bag') {
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') gameMenu.bagMove(-1);
+    else if (e.code === 'ArrowDown' || e.code === 'KeyS') gameMenu.bagMove(1);
+    else if ((e.code === 'Enter' || e.code === 'Space') && !e.repeat) gameMenu.bagUse();
+  }
   else if (gameMenu.tabId !== 'map') return;
   else if (e.code === 'Equal' || e.code === 'NumpadAdd') mapView.zoomBy(1.5);
   else if (e.code === 'Minus' || e.code === 'NumpadSubtract') mapView.zoomBy(1 / 1.5);
@@ -606,8 +681,120 @@ const padActions = {
   // On the MAP tab: R3 zooms (2x, 3x, 1x), the right stick moves the view.
   mapZoom: () => { if (gameMenu.tabId === 'map') mapView.cycleZoom(player); },
   mapPan: (dx, dy) => { if (gameMenu.tabId === 'map') mapView.pan(dx, dy); },
+  menuMove: (d) => { if (gameMenu.tabId === 'bag') gameMenu.bagMove(d); },
+  menuPick: () => { if (gameMenu.tabId === 'bag') gameMenu.bagUse(); },
+  use: () => use(),
+  talkMove: (d) => talk.move(d),
+  talkPick: () => talk.choose(),
+  talkClose: () => talk.close(),
 };
 const touch = new Touch(document.getElementById('stage'), player, padActions);
+
+// --- Talking, reading, opening (E / A / the touch USE button) --------------
+//
+// Whatever's in front of you and close enough: a person to talk to, a
+// signpost to read (and, see secrets / dungeon, doors and the like). The
+// prompt for it shows at the bottom of the screen.
+
+const extraUses = [];    // more things to use: () => [{ label, x, z, act, reach }] (dungeons and secrets)
+let useTarget = null;
+let say2 = '', say2Until = 0;  // a line in the frame (what you found, what happened)
+function tell(msg, secs = 4) { say2 = msg; say2Until = performance.now() + secs * 1000; }
+
+function findUse() {
+  if (mode !== 'game' || !player.alive || talk.open) return null;
+  const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
+  let best = null, bd = Infinity;
+  const consider = (o, reach = 2.4, cone = 0.85) => {
+    const dx = o.x - player.x, dz = o.z - player.z, d = Math.hypot(dx, dz);
+    if (d > reach) return;
+    if (d > 0.6 && (dx * fx + dz * fz) / d < Math.cos(cone)) return;
+    if (d < bd) { bd = d; best = o; }
+  };
+  const asGuest = isGuest();
+  const folk = asGuest ? [...npcPuppets.values()].filter((p) => p.person && p.visible && !p.pose.dead) : npcs.filter((n) => n.person && n.alive);
+  for (const n of folk) {
+    if (n.person.job === 'outlaw' || n.foe === player) continue;
+    consider({ x: n.x, z: n.z, label: `TALK TO ${n.person.first}`, act: () => startTalk(n) });
+  }
+  for (const place of scene.map.places) {
+    if ((place.kind !== 'village' && place.kind !== 'city') || Math.hypot(place.x - player.x, place.z - player.z) > place.r + 30) continue;
+    for (const sign of scene.layout(place).town.signs) consider({ x: sign.x, z: sign.z, label: 'READ THE SIGNPOST', act: () => startTalk(null, sign) }, 2.2, 1.2);
+  }
+  for (const more of extraUses) for (const o of more()) consider(o, o.reach ?? 2.6, o.cone ?? 1.0);
+  return best;
+}
+
+function use() {
+  const u = findUse();
+  if (u) u.act();
+}
+
+// Talk to `npc` (an NPC, or a puppet of one as a guest), or read `sign`.
+function startTalk(npc, sign = null) {
+  freeze();
+  if (document.pointerLockElement) document.exitPointerLock();
+  if (npc && !isGuest()) npc.talking = player;
+  const person = npc?.person ?? null;
+  let tick = 0;
+  talk.start({
+    person, sign, map: scene.map, knowledge, bag, rumours,
+    hour: sky.tod * 24, day: Math.floor(sky.clock() / DAY), lying: !!npc?.lying,
+    wanted: person ? society.isWanted(person.place) : false,
+    others: [...others.values()].filter((o) => o.visible).map((o) => ({ name: o.name, x: o.x, z: o.z })),
+    tick: () => ++tick + Math.floor(performance.now() / 1000),
+    rest: () => {
+      const s = player.stats;
+      s.health = s.max.health; s.stamina = s.max.stamina; s.mana = s.max.mana;
+      const place = scene.map.places[person.place];
+      player.spawn = { x: player.x, z: player.z, yaw: player.yaw, place: place.id };
+      saveGame();
+    },
+    changed: () => {},
+    onClose: () => {
+      if (npc && !isGuest()) npc.talking = null;
+      talking = null;
+      player.frozen = false;
+      gamepad.sync();
+      capture();
+    },
+  });
+  talking = npc;
+}
+let talking = null;      // who we're talking to
+
+// The prompt for what's in front of you, and lines of news.
+function drawPrompts() {
+  const W = renderer.width;
+  if (useTarget && !talk.open && !gameMenu.open && !menu.active) {
+    const key = gamepad.connected ? 'A' : touch.wanted ? '' : 'E';
+    drawText(renderer, `${key ? `(${key}) ` : ''}${useTarget.label}`, W / 2, 176, 1, rgb(255, 238, 200), { align: 'center' });
+  }
+  const n = knowledge.news[0];
+  let y = 22;
+  if (performance.now() < say2Until && !talk.open) { drawText(renderer, say2, W / 2, y, 1, rgb(255, 226, 160), { align: 'center' }); y += 10; }
+  if (n && !talk.open) {
+    drawText(renderer, n.text, W / 2, y, 1, rgb(220, 230, 190), { align: 'center' });
+    n.time -= 1 / 60;
+    if (n.time <= 0) knowledge.news.shift();
+  }
+}
+
+// Using things from the bag (BAG tab).
+const bagInfo = {
+  bag,
+  get knowledge() { return knowledge; },
+  name: (id) => itemName(id, scene.map),
+  about: (id) => itemAbout(id),
+  get charName() { return current?.char?.name ?? 'YOU'; },
+  get home() { return scene.map.places[player.spawn.place]?.name ?? 'WHERE YOU FIRST WOKE'; },
+  use: (id) => useItem(bag, id, {
+    player, knowledge, map: scene.map,
+    lightTorch: () => { torch = 300; },
+    cleanse: () => cleanse?.() ?? null,
+  }),
+};
+let cleanse = null;      // holy water's work (set by the curses, see below)
 
 // Loose an arrow from `from` so it comes down on `target`: aimed straight
 // at it with a little loft added so gravity brings it down right there.
@@ -697,10 +884,13 @@ function frame(now) {
   paused = menu.active || testPause;
   // Another menu came up (or we left the game): the game menu goes.
   if (gameMenu.open && (menu.active || mode !== 'game')) gameMenu.hide();
+  if (talk.open && (menu.active || mode !== 'game' || gameMenu.open)) talk.close();
   // The menu reads the pad itself while it's up.
-  if (!menu.active) gamepad.update(dt, player, padActions, paused, gameMenu.open);
+  if (!menu.active) gamepad.update(dt, player, padActions, paused, gameMenu.open, talk.open);
   else player.padMove = null;
-  touch.update(mode === 'game' && !menu.active, mode === 'game' && menu.page === 'settings', gameMenu.open);
+  touch.update(mode === 'game' && !menu.active, mode === 'game' && menu.page === 'settings', gameMenu.open || talk.open);
+  useTarget = findUse();
+  touch.setUse?.(useTarget && !gameMenu.open && !talk.open ? useTarget.label.split(' ')[0] : null);
   if (mode === 'title') { titleFrame(dt); return; }
   // With others in the world it doesn't stop for a menu (you just stand
   // there, open to attack) until everyone is in the menu.
@@ -720,16 +910,31 @@ function frame(now) {
     if (sinceSave >= AUTOSAVE && player.alive) saveGame();
     time += dt;
     for (const p of others.values()) p.update(dt);
-    if (asGuest) for (const p of npcPuppets) p.update(dt);
+    if (asGuest) for (const p of npcPuppets.values()) p.update(dt);
+    // The people round the players (whoever runs the world runs them).
+    if (!asGuest) {
+      society.focus = [player, ...remoteList];
+      society.update(dt);
+    }
+    bodies = [player, ...npcs];
+    knowledge.visit(player.x, player.z);
+    // Walked off (or they went for you, or died): the conversation ends.
+    if (talk.open && talking && (Math.hypot(talking.x - player.x, talking.z - player.z) > 4 || talking.foe || (talking.alive === false) || talking.pose?.dead)) talk.close();
+    torch = Math.max(0, torch - dt);
     const otherCol = otherColliders();
-    const npcCol = asGuest ? npcPuppets.filter((p) => p.visible && !p.pose.dead).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.3 })) : npcs.map((n) => n.collider);
+    const npcCol = asGuest ? [...npcPuppets.values()].filter((p) => p.visible && !p.pose.dead && !(p.pose.fa > 0.5)).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.3 })) : npcs.filter((n) => !n.lying).map((n) => n.collider);
     player.update(dt, scene.colliders.concat(npcCol, otherCol));
     keepInside(player);
     playerCollider.x = player.x;
     playerCollider.z = player.z;
     playerCollider.r = player.alive ? 0.35 : 0;
     const dynamic = [playerCollider, ...npcs.map((n) => n.collider), ...otherCol];
-    if (!asGuest) for (const npc of npcs) npc.update(dt, scene.colliders, dynamic, nearestPlayer(npc, remoteList));
+    if (!asGuest) {
+      for (const npc of npcs) {
+        const cols = society.nearPlayer(npc.x, npc.z, 26) ? scene.collidersAt(npc.x, npc.z) : NO_COLLIDERS;
+        npc.update(dt, cols, dynamic, nearestPlayer(npc, remoteList));
+      }
+    }
     // Swings that connect this frame (anyone in a wedge in front, in reach).
     for (const b of targets) if (b.alive && b.control.struck) meleeStrike(b, b === player ? targets : npcTargets);
     // NPC arrows and fire.
@@ -758,7 +963,13 @@ function frame(now) {
   view.aiming = player.aimView;
   player.view = view.active;
   const cam = view.update(paused ? 0 : dt, player, scene);
-  const eye = cam.eye, f = cam.forward;
+  let eye = cam.eye, f = cam.forward;
+  if (testCam) {
+    // A test placed the camera (screenshots from above).
+    eye = testCam.eye;
+    const d = testCam.at.map((v, i) => v - eye[i]), l = Math.hypot(...d);
+    f = d.map((v) => v / l);
+  }
   const control = player.control;
   if (control.shot && !paused) playerLoose(control.shot.power, eye, f);
   control.shot = null;
@@ -768,6 +979,7 @@ function frame(now) {
   if (!paused) player.flames.update(dt, scene, targets, firing);
   renderer.lights.length = 0;
   player.flames.lights(renderer.lights);
+  if (torch > 0) renderer.lights.push({ pos: [player.x, groundY(player.x, player.z) + 2.2, player.z], color: [1.0, 0.7, 0.35], radius: 9 + Math.sin(time * 13) * 0.4 });
   for (const npc of npcs) npc.flames?.lights(renderer.lights);
   fov += (FOV - control.zoom - fov) * Math.min(1, dt * 10);
   renderer.setCamera(lookAt(eye, [eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]]), projFor(fov));
@@ -776,7 +988,7 @@ function frame(now) {
   renderer.clear();
   sky.drawHeavens(renderer);
   for (const obj of scene.objects) renderer.drawMesh(obj, worldModel);
-  if (asGuest) for (const p of npcPuppets) p.draw(renderer, eye);
+  if (asGuest) for (const p of npcPuppets.values()) p.draw(renderer, eye);
   else for (const npc of npcs) npc.draw(renderer, eye);
   for (const p of others.values()) p.draw(renderer, eye);
   player.draw(renderer, cam.firstPerson, cam.hideHead, eye);
@@ -787,7 +999,9 @@ function frame(now) {
   sky.drawRain(renderer, eye, paused ? 0 : dt);
   for (const p of others.values()) p.label(renderer);
   if (!menu.active) hud.draw(renderer, player, asGuest ? [] : npcs);
-  if (!menu.active) gameMenu.draw(renderer, scene, player, dt, { pad: gamepad.connected, touch: touch.wanted });
+  if (!menu.active) drawPrompts();
+  if (!menu.active) talk.draw(renderer);
+  if (!menu.active) gameMenu.draw(renderer, scene, player, dt, { pad: gamepad.connected, touch: touch.wanted, info: bagInfo });
   if (control.reticle && player.alive && !paused && !gameMenu.open) reticle(control.reticle);
   menu.draw(renderer);
   finish(dt);
@@ -869,4 +1083,4 @@ window.__w3dg = {
     player.frozen = false;
   },
   mapView, gameMenu, openGameMenu, closeGameMenu,
-  player, renderer, get scene() { return scene; }, sky, npcs, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; } };
+  player, renderer, get scene() { return scene; }, sky, get npcs() { return npcs; }, get society() { return society; }, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; }, setCam: (c) => { testCam = c; } };

@@ -1,6 +1,7 @@
 // The world map: the MAP tab of the game menu (gamemenu.js; M opens it
-// straight there). For now it shows the whole world while it's being built:
-// later you'll have to find your own way. Drawn straight into the frame: the
+// straight there). It only shows what you know (knowledge.js): the land
+// you've walked through, and the places you've found (or heard of: those
+// blink and have a "?"). Drawn straight into the frame: the
 // land shaded by its height, water, rivers, roads, the borders of the
 // regions, the places, and you (a small triangle pointing the way you face).
 //
@@ -21,6 +22,8 @@ const HI_ROWS = 48;               // rows of it painted per frame (~16 ms)
 
 const BIOME = [[96, 122, 64], [52, 82, 46], [118, 112, 88], [82, 88, 58]];
 const WATER = [44, 72, 92];
+const PARCH = [rgb(58, 50, 38), rgb(62, 53, 40), rgb(56, 48, 37), rgb(60, 52, 39)];
+const KCELL = 32;                 // metres per explored square (knowledge.js CELL)
 const MARK = {
   city: { color: rgb(240, 214, 140), size: 2, label: true },
   village: { color: rgb(226, 190, 120), size: 1, label: true },
@@ -162,7 +165,9 @@ export class MapView {
     this.clamp();
   }
 
-  draw(renderer, world, player, dt) {
+  // `known`: the player's Knowledge (knowledge.js): only what they've
+  // explored and the places they know of are shown.
+  draw(renderer, world, player, dt, known = null) {
     if (this.world !== world) {
       this.world = world;
       this.lo = new Painting(world, SIZE);
@@ -177,10 +182,12 @@ export class MapView {
     // Sharp image once zoomed in (and painted); the 1x one otherwise.
     const p = this.zoom > 1.2 && this.hi.done ? this.hi : this.lo;
     const res = p.res, img = p.img, k = res / (2 * half);
-    const cols = new Int32Array(SIZE);
+    const cols = new Int32Array(SIZE), kcols = new Int32Array(SIZE);
+    const kn = known?.n ?? 0;
     for (let i = 0; i < SIZE; i++) {
       const wx = this.cx + (i - SIZE / 2 + 0.5) / s;
       cols[i] = Math.max(0, Math.min(res - 1, Math.floor((wx + half) * k)));
+      kcols[i] = Math.floor((wx + half) / KCELL);
     }
     // Frame and land.
     const edge = rgb(70, 56, 40);
@@ -193,7 +200,14 @@ export class MapView {
       c[y * W + X0 - 2] = c[y * W + X0 - 1] = c[y * W + X0 + SIZE] = c[y * W + X0 + SIZE + 1] = edge;
       const wz = this.cz + (j - SIZE / 2 + 0.5) / s;
       const row = Math.max(0, Math.min(res - 1, Math.floor((wz + half) * k))) * res;
-      for (let i = 0; i < SIZE; i++) c[y * W + X0 + i] = img[row + cols[i]];
+      if (!known) { for (let i = 0; i < SIZE; i++) c[y * W + X0 + i] = img[row + cols[i]]; continue; }
+      // Unexplored: blank parchment, with a faint grain.
+      const kj = Math.floor((wz + half) / KCELL);
+      for (let i = 0; i < SIZE; i++) {
+        const ki = kcols[i];
+        const bit = kj >= 0 && kj < kn && ki >= 0 && ki < kn ? kj * kn + ki : -1;
+        c[y * W + X0 + i] = bit >= 0 && (known.bits[bit >> 3] & (1 << (bit & 7))) ? img[row + cols[i]] : PARCH[(i * 7 + j * 13) & 3];
+      }
     }
     const toScreen = (x, z) => [Math.floor(X0 + SIZE / 2 + (x - this.cx) * s), Math.floor(Y0 + SIZE / 2 + (z - this.cz) * s)];
     const put = (x, y, color) => {
@@ -204,17 +218,21 @@ export class MapView {
     };
     // Places get a little bigger zoomed in.
     const grow = this.zoom >= 2.5 ? 1 : 0;
+    const how = (pl) => (known ? known.knows(pl.id) : 2);
     for (const pl of map.places) {
+      if (!how(pl)) continue;
       const m = MARK[pl.kind];
       const [sx, sy] = toScreen(pl.x, pl.z);
       dot(sx, sy, m.size + 1 + grow, rgb(30, 22, 16));
-      dot(sx, sy, m.size + grow, m.color);
+      dot(sx, sy, m.size + grow, how(pl) === 1 && (this.time * 2 & 1) ? rgb(120, 100, 80) : m.color);
     }
     for (const pl of map.places) {
-      if (!MARK[pl.kind].label) continue;
+      const h = how(pl);
+      if (!h || (!MARK[pl.kind].label && this.zoom < 1.9)) continue;
       const [sx, sy] = toScreen(pl.x, pl.z);
       if (!this.inside(sx, sy) || sy + 12 + grow > Y0 + SIZE) continue;
-      text(renderer, pl.name, sx, sy + 4 + grow, 1, pl.kind === 'city' ? rgb(255, 236, 180) : rgb(220, 204, 170), { align: 'center' });
+      const name = h === 1 ? `${pl.name}?` : pl.name;
+      text(renderer, name, sx, sy + 4 + grow, 1, h === 1 ? rgb(170, 160, 140) : pl.kind === 'city' ? rgb(255, 236, 180) : rgb(220, 204, 170), { align: 'center' });
     }
     // You: a small triangle pointing the way you face, blinking.
     const [px, py] = toScreen(player.x, player.z);
@@ -226,7 +244,7 @@ export class MapView {
     const where = world.whereIs(player.x, player.z);
     const B = Y0 + SIZE + 4;
     text(renderer, where.region, W / 2, B, 1, rgb(240, 220, 170), { align: 'center' });
-    const near = where.place;
+    const near = where.place && (!known || known.knows(where.place.id)) ? where.place : null;
     const line = near ? (where.distance < near.r + 10 ? `IN ${near.name}` : `${Math.round(where.distance)} M FROM ${near.name}`) : '';
     text(renderer, line, W / 2, B + 10, 1, rgb(200, 190, 170), { align: 'center' });
   }

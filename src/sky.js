@@ -165,6 +165,7 @@ export class Sky {
     sun = sun.map((c) => c * (1 - 0.6 * this.rain - 0.25 * this.storm));
     ambient = ambient.map((c) => c * (1 + 0.06 * this.rain - 0.12 * this.storm));
     far = far - 6 * this.rain - 5 * this.storm;
+    if (this.testFar) far = this.testFar; // screenshots from afar (tests)
     // Lightning lights everything up for a moment.
     if (this.flash > 0) {
       const f = this.flash;

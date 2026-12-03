@@ -453,9 +453,13 @@ function bodyPlan(look) {
     ];
   return [
     { name: 'hips', parent: null, at: [0, 0.92, 0], boxes: [
-      // Tabard skirt over the top of the thighs.
-      [{ w: 0.35, d: 0.23, wt: 0.33, dt: 0.21, y0: -0.2, y1: 0.04 },
-        { front: R.pelvisFront, back: R.pelvisFront, left: R.pelvisSide, right: mirror(R.pelvisSide), top: R.mail, bottom: R.leather }],
+      // Tabard skirt over the top of the thighs (a long dress or robe
+      // instead, down to the ankles, flaring out).
+      look.dress
+        ? [{ w: 0.46, d: 0.36, wt: 0.33, dt: 0.21, y0: -0.78, y1: 0.04 },
+          { front: R.pelvisFront, back: R.pelvisFront, left: R.pelvisSide, right: mirror(R.pelvisSide), top: R.mail, bottom: R.leather }]
+        : [{ w: 0.35, d: 0.23, wt: 0.33, dt: 0.21, y0: -0.2, y1: 0.04 },
+          { front: R.pelvisFront, back: R.pelvisFront, left: R.pelvisSide, right: mirror(R.pelvisSide), top: R.mail, bottom: R.leather }],
     ] },
     { name: 'torso', parent: 'hips', at: [0, 0.04, 0], boxes: [
       [{ w: 0.31, d: 0.2, wt: 0.42, dt: 0.23, y0: 0, y1: 0.5 },

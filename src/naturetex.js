@@ -202,3 +202,17 @@ export function cobbleTexture(seed = 261) {
     return [100 * g, 98 * g, 92 * g];
   });
 }
+
+// Log walls: round logs laid one on another, dark gaps between, the cut
+// ends showing at the corners now and then.
+export function logTexture(seed = 271) {
+  return paint(seed, (u, v, x, y) => {
+    const row = y >> 3, ly = y & 7;
+    const n = fbm(u, v, 4, seed);
+    const round = 1 - Math.abs(ly - 3.5) / 4.5;
+    let g = (0.55 + round * 0.45) * (0.85 + hash(x >> 3, row, seed) * 0.2 + (n - 0.5) * 0.3);
+    if (ly === 7) g *= 0.4;
+    if (hash(x, y >> 1, seed + 3) > 0.94) g *= 0.75;
+    return [96 * g, 72 * g, 48 * g];
+  });
+}

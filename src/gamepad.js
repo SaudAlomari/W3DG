@@ -11,6 +11,7 @@
 //   D-pad left/right  switch weapon (previous / next)
 //   Start           game menu (open / close)
 //   Select (Back)   pause
+//   A               talk / read / open / go in (whatever the prompt says)
 //
 // In the game menu: LT / RT switch tabs, Start or B closes it, Select
 // pauses. You don't move or fight while it's open. On the map, R3 zooms
@@ -24,7 +25,7 @@
 // change, so the weapon controllers can't tell which device you used.
 
 // Standard-mapping button indices.
-const B = 1, LT = 6, RT = 7, SELECT = 8, START = 9, L3 = 10, R3 = 11, LEFT = 14, RIGHT = 15;
+const A = 0, B = 1, LT = 6, RT = 7, SELECT = 8, START = 9, L3 = 10, R3 = 11, UP = 12, DOWN = 13, LEFT = 14, RIGHT = 15;
 
 const DEAD = 0.18;       // stick dead zone (pads rest a little off centre)
 const LOOK_YAW = 3.2;    // radians per second at full right-stick tilt
@@ -69,7 +70,9 @@ export class Gamepad {
   // on.menu() opens / closes the game menu, on.tab(±1) switches its tab,
   // on.mapZoom() / on.mapPan(dx, dy) work the map.
   // `inMenu`: the game menu is open.
-  update(dt, player, on, paused, inMenu = false) {
+  // `talking`: a conversation is up (talk.js): the D-pad picks, A
+  // chooses, B leaves.
+  update(dt, player, on, paused, inMenu = false, talking = false) {
     const p = this.pad();
     this.connected = !!p;
     if (!p) {
@@ -102,13 +105,25 @@ export class Gamepad {
       else if (pressed(LT)) on.tab(-1);
       else if (pressed(RT)) on.tab(1);
       else if (pressed(R3)) on.mapZoom();
+      else if (pressed(UP)) on.menuMove?.(-1);
+      else if (pressed(DOWN)) on.menuMove?.(1);
+      else if (pressed(A)) on.menuPick?.();
       // Push the stick the way you want to look: the map slides the other way.
       const [lx, ly, l] = stick(p.axes[2] ?? 0, p.axes[3] ?? 0);
       if (l) on.mapPan(-lx * l * MAP_PAN * dt, -ly * l * MAP_PAN * dt);
       return;
     }
     if (pressed(SELECT)) return;
+    if (talking) {
+      player.padMove = null;
+      if (pressed(UP)) on.talkMove(-1);
+      else if (pressed(DOWN)) on.talkMove(1);
+      else if (pressed(A)) on.talkPick();
+      else if (pressed(B) || pressed(START)) on.talkClose();
+      return;
+    }
     if (pressed(START)) { on.menu(); return; }
+    if (pressed(A)) on.use?.();
 
     // Triggers: exactly the mouse buttons.
     if (pressed(RT)) player.primaryDown();

@@ -1,0 +1,103 @@
+// Things you carry (the BAG tab), what they do, and what they cost.
+//
+// A bag is { coins, items: { id: count } }, kept in your save. Maps are
+// items too, one per region ('map:3' is a map of region 3): using one
+// shows that whole region on your MAP.
+//
+// Food and drink put back health, stamina or mana. Holy water lifts a
+// curse from a place (use it there). A torch lights the dark round you
+// for a few minutes. Pelts, charms, shards and such are worth money to
+// traders and smiths.
+
+export const ITEMS = {
+  bread: { name: 'BREAD', price: 2, use: { health: 20 }, about: 'A HARD LOAF. HEALS A LITTLE.' },
+  stew: { name: 'STEW', price: 5, use: { health: 45 }, about: 'HOT AND THICK. HEALS.' },
+  ale: { name: 'ALE', price: 2, use: { stamina: 100, health: 4 }, about: 'PUTS BACK YOUR STAMINA.' },
+  draught: { name: 'HEALING DRAUGHT', price: 18, use: { health: 100 }, about: 'A BITTER GREEN BREW. HEALS WELL.' },
+  tonic: { name: 'MANA TONIC', price: 15, use: { mana: 100 }, about: 'TINGLES. PUTS BACK YOUR MANA.' },
+  holywater: { name: 'HOLY WATER', price: 25, about: 'LIFTS A CURSE. USE IT IN A CURSED PLACE.' },
+  torch: { name: 'TORCH', price: 4, about: 'LIGHT FOR DARK PLACES, A FEW MINUTES.' },
+  pelt: { name: 'WOLF PELT', worth: 6, about: 'A TRADER WILL BUY IT.' },
+  silk: { name: 'SPIDER SILK', worth: 9, about: 'STRONG AND STICKY. WORTH SOMETHING.' },
+  bone: { name: 'BONE CHARM', worth: 5, about: 'TAKEN FROM THE RISEN DEAD.' },
+  ring: { name: 'STOLEN RING', worth: 12, about: 'OFF AN OUTLAW. NO QUESTIONS ASKED.' },
+  ghoul: { name: 'GHOUL TOOTH', worth: 7, about: 'YELLOW AND LONG.' },
+  shard: { name: 'VOID SHARD', worth: 30, about: 'COLD. IT HUMS. FROM BEYOND THE RIFT.' },
+  metal: { name: 'ODD METAL', worth: 45, about: 'SMOOTH, LIGHT, WARM. NOT OF THIS WORLD.' },
+  gem: { name: 'GEMSTONE', worth: 25, about: 'FROM A DUNGEON HOARD.' },
+  relic: { name: 'OLD RELIC', worth: 60, about: 'A CROWN OF RUSTED GOLD.' },
+};
+
+export const START_COINS = 15;
+
+export function itemName(id, map) {
+  if (id.startsWith('map:')) return `MAP: ${map?.regions[+id.slice(4)]?.name ?? 'A REGION'}`;
+  return ITEMS[id]?.name ?? id.toUpperCase();
+}
+
+export function itemAbout(id) {
+  if (id.startsWith('map:')) return 'SHOWS THE WHOLE REGION ON YOUR MAP.';
+  return ITEMS[id]?.about ?? '';
+}
+
+export const isItem = (id) => typeof id === 'string' && (id in ITEMS || /^map:\d{1,2}$/.test(id));
+
+export class Bag {
+  constructor() { this.coins = START_COINS; this.items = {}; }
+
+  count(id) { return this.items[id] ?? 0; }
+  add(id, n = 1) { if (isItem(id)) this.items[id] = Math.min(999, this.count(id) + n); }
+  take(id, n = 1) {
+    if (this.count(id) < n) return false;
+    this.items[id] -= n;
+    if (!this.items[id]) delete this.items[id];
+    return true;
+  }
+
+  // What's in it, in a steady order: maps, then food, then the rest.
+  list() {
+    const order = Object.keys(ITEMS);
+    return Object.keys(this.items).sort((a, b) => (a.startsWith('map') ? -1 : order.indexOf(a)) - (b.startsWith('map') ? -1 : order.indexOf(b)) || a.localeCompare(b));
+  }
+
+  save() { return { c: this.coins, i: { ...this.items } }; }
+  load(b) {
+    this.coins = START_COINS; this.items = {};
+    if (!b || typeof b !== 'object') return;
+    if (Number.isFinite(b.c)) this.coins = Math.max(0, Math.min(99999, Math.floor(b.c)));
+    if (b.i && typeof b.i === 'object') for (const [k, v] of Object.entries(b.i)) if (isItem(k) && Number.isInteger(v) && v > 0) this.items[k] = Math.min(999, v);
+  }
+}
+
+// Use an item: what happened, as a line of text (or null if it can't be
+// used here). `ctx` has the player, knowledge, and hooks for holy water
+// and torches.
+export function useItem(bag, id, ctx) {
+  if (!bag.count(id)) return null;
+  if (id.startsWith('map:')) {
+    bag.take(id);
+    ctx.knowledge.learnRegion(+id.slice(4));
+    return `YOU STUDY THE MAP OF ${ctx.map.regions[+id.slice(4)].name}`;
+  }
+  const def = ITEMS[id];
+  if (!def) return null;
+  if (def.use) {
+    const s = ctx.player.stats;
+    if (!ctx.player.alive) return null;
+    for (const [k, v] of Object.entries(def.use)) s[k] = Math.min(s.max[k], s[k] + v);
+    bag.take(id);
+    return `${def.name}: ${Object.keys(def.use).map((k) => k.toUpperCase()).join(' AND ')} BACK`;
+  }
+  if (id === 'torch') {
+    bag.take(id);
+    ctx.lightTorch();
+    return 'YOU LIGHT A TORCH';
+  }
+  if (id === 'holywater') {
+    const r = ctx.cleanse();
+    if (!r) return 'NOTHING HERE IS CURSED';
+    bag.take(id);
+    return r;
+  }
+  return `${def.name}: ${def.about}`;
+}

@@ -26,6 +26,8 @@
 //     RUN           on / off (goes off when you let go of the stick)
 //     weapon name   next weapon
 //     VIEW          cycle views (same as V)
+//     USE           talk / read / open / go in: only there when something
+//                   is in front of you, named for what it does
 //   While ATTACK is held with the bow or glove (or waiting for the glove's
 //   re-press), BLOCK, RUN, weapon and VIEW are hidden and do nothing.
 //
@@ -92,6 +94,9 @@ export class Touch {
     this.weapon = b('tweapon', '', 'right', 0.75, 2.35, 1);
     this.view = b('tview', 'VIEW', 'right', 0.75, 3.55, 1);
     this.cancel = b('tcancel', '✕', 'top-right', 0.75, 1.75, 1.05);
+    // USE: talk, read, open, go in (shown only when there's something
+    // in front of you; its label says what).
+    this.useBtn = b('tuse', 'USE', 'right', 2.45, 3.35, 1.1);
 
     this.stick = null;   // { x, y } where the finger on the stick landed
     this.aim = null;     // { x0, y0, x, y } the finger on ATTACK: where the button's home is under it, where it is
@@ -154,6 +159,7 @@ export class Touch {
     this.hold(this.runBtn, () => { this.run = !this.run; });
     this.hold(this.weapon, () => player.switchWeapon(1));
     this.hold(this.view, () => on.view());
+    this.hold(this.useBtn, () => on.use());
     this.hold(this.pause, () => on.pause());
     this.hold(this.gmenu, () => on.menu());
 
@@ -351,6 +357,13 @@ export class Touch {
     this.waiting = false;
     this.shift(0, 0);
     this.player.touchRun = false;
+  }
+
+  // Something to use in front of you: show USE with `label` on it (null hides it).
+  setUse(label) {
+    const on = !!label;
+    if (this.useBtn.classList.contains('on') !== on) this.useBtn.classList.toggle('on', on);
+    if (on && this.useBtn.textContent !== label) this.useBtn.textContent = label;
   }
 
   // The size unit buttons are measured in (CSS --u), in pixels.
