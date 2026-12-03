@@ -7,10 +7,12 @@
 // in a friend's world is only there when you go back into that world.
 //
 // A world summary (the world list):
-//   { id: 'k3x9q2', name: 'THE KEEP', owner: 'saud', role: 'owner' | 'member' | 'invited',
+//   { id: 'k3x9q2', name: 'THE KEEP', owner: 'saud', role: 'owner' | 'member' | 'invited', seed,
 //     by (who invited you), players, played (ms), char: { name, played, playTime, hasState } | null }
 // A world's details (the world page):
-//   { id, name, owner, created, members: [{ username, owner, char }], me: character | null }
+//   { id, name, owner, created, seed, members: [{ username, owner, char }], me: character | null }
+// `seed` grows the world's land (see terrain.js); null for worlds made before
+// seeds, which get one from their id.
 // A character:
 //   { name, look (see appearance.js), created, played, playTime (s),
 //     state: { x, z, yaw, pitch, view, weapon, health, stamina, mana } | null }

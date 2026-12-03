@@ -17,6 +17,7 @@
 // flashes the screen and staggers you; at 0 health you fall, and after
 // RESPAWN seconds you get up again back at the spawn point.
 
+import { groundY } from './terrain.js';
 import { resolveCircle } from './collide.js';
 import { Character, PLAYER_LOOK } from './character.js';
 import { drawBowString } from './bow.js';
@@ -354,7 +355,7 @@ export class Player {
     const lean = 0.5 * (0.06 + 0.16 * this.run) * this.walk;
     const back = firstPerson * (FP_BACK + FP_BACK_DOWN * down * down * down + lean);
     const bx = this.x - Math.sin(this.heading) * back, bz = this.z - Math.cos(this.heading) * back;
-    this.character.draw(renderer, bx, bz, this.heading, 0, hideHead ? NO_HEAD : null);
+    this.character.draw(renderer, bx, bz, this.heading, groundY(this.x, this.z), hideHead ? NO_HEAD : null);
     if (this.weapon.strung) this.nock = drawBowString(renderer, this.character, this.control, eye ?? this.eye());
     this.muzzle = this.weapon.beam ? transformPoint(this.character.joint.held.world, GLOVE_TIP) : null;
   }
@@ -373,7 +374,7 @@ export class Player {
     const back = 0.75 * e;
     return [
       this.x - Math.sin(this.heading) * back,
-      EYE_HEIGHT * this.size - (EYE_HEIGHT * this.size - 0.25) * e + Math.sin(this.bob) * 0.035 * (1 - thirdBlend),
+      groundY(this.x, this.z) + EYE_HEIGHT * this.size - (EYE_HEIGHT * this.size - 0.25) * e + Math.sin(this.bob) * 0.035 * (1 - thirdBlend),
       this.z - Math.cos(this.heading) * back,
     ];
   }

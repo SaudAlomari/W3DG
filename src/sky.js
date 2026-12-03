@@ -1,0 +1,352 @@
+// Time of day and weather: the sky, the light, the fog, rain and lightning.
+//
+// The day runs on the clock: one game day is DAY seconds (24 minutes, so a
+// game hour is a real minute), and the weather changes every SLOT seconds,
+// picked from the world's seed. So a world has the same sky for everyone
+// who works it out at the same moment. When playing together the host's
+// sky is sent to everyone else anyway (see main.js), so a guest's clock
+// being a little off doesn't matter.
+//
+// Weather is `rain` and `storm`, each 0..1, easing towards what the
+// schedule says (so rain sets in and clears up over half a minute or so):
+//   clear   rain 0, storm 0
+//   rain    rain 1, storm 0: grey sky, closer fog, rain streaks
+//   storm   rain 1, storm 1: dark sky, heavy slanting rain, lightning
+//
+// Night is kept fairly bright on purpose (moonlight, bluish).
+//
+// Sound (made here in code, like everything else): rain hiss and thunder.
+// Browsers only allow sound after a click or key press, so it starts then.
+
+export const DAY = 24 * 60;          // seconds in a game day
+const SLOT = 5 * 60;                 // seconds between weather changes
+export const WEATHERS = ['clear', 'rain', 'storm'];
+const EASE = 1 / 35;                 // weather change per second (about 35 s from clear to rain)
+
+const lerp = (a, b, t) => a + (b - a) * t;
+const mix = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+const smooth = (a, b, v) => { const t = Math.max(0, Math.min(1, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+const norm = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+
+function h1(n, s) {
+  let h = Math.imul(n | 0, 374761393) + Math.imul(s | 0, 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+// The look of the sky at night, at sunrise/sunset and by day.
+const NIGHT = { top: [22, 30, 56], horizon: [56, 66, 92], sun: [0.26, 0.3, 0.42], ambient: [0.38, 0.41, 0.52], far: 19 };
+const DUSK = { top: [64, 72, 112], horizon: [172, 116, 92], sun: [0.66, 0.46, 0.34], ambient: [0.46, 0.41, 0.44], far: 21 };
+const NOON = { top: [86, 118, 158], horizon: [146, 156, 164], sun: [0.78, 0.76, 0.68], ambient: [0.46, 0.46, 0.48], far: 22 };
+
+// The stars: fixed directions in the upper sky.
+const STARS = [];
+for (let i = 0; i < 90; i++) {
+  const a = h1(i, 5) * Math.PI * 2, y = 0.08 + h1(i, 6) * 0.92, r = Math.sqrt(1 - y * y);
+  STARS.push({ d: [Math.cos(a) * r, y, Math.sin(a) * r], b: 0.4 + h1(i, 7) * 0.6 });
+}
+
+export class Sky {
+  constructor() {
+    this.seed = 0;
+    this.tod = 0.35;      // time of day 0..1: 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset
+    this.rain = 0;
+    this.storm = 0;
+    this.forced = null;   // a weather picked with the [5] key, or null for the schedule
+    this.shift = 0;       // seconds added to the clock with the [6] key
+    this.flashes = 0;     // lightning strikes so far (sent to guests so they flash too)
+    this.flash = 0;       // brightness of the current flash, 0..1
+    this.pending = [];    // [seconds from now, strength] flashes still to come
+    this.fresh = true;    // jump straight to the weather the first time
+    this.wind = 0;
+    this.drops = [];
+    this.audio = new SkyAudio();
+    this.time = 0;
+    this.synced = false; // a guest has had the host's sky at least once
+  }
+
+  setSeed(seed) { this.seed = seed >>> 0; this.fresh = true; }
+
+  // The game clock in seconds (the seed shifts each world's day a bit).
+  clock(now = Date.now()) { return now / 1000 + this.shift + (this.seed % DAY); }
+
+  // What the schedule says for the clock time `t`.
+  scheduled(t) {
+    const r = h1(Math.floor(t / SLOT), this.seed + 77);
+    return r < 0.5 ? 'clear' : r < 0.82 ? 'rain' : 'storm';
+  }
+
+  get weather() { return this.forced ?? this.scheduled(this.clock()); }
+
+  // Hosting or alone: move the sky along by the clock.
+  tick(dt) {
+    const t = this.clock();
+    this.tod = (t / DAY) % 1;
+    const w = this.weather;
+    const rain = w === 'clear' ? 0 : 1, storm = w === 'storm' ? 1 : 0;
+    if (this.fresh) { this.rain = rain; this.storm = storm; this.fresh = false; }
+    // Picked with [5]: change over about 8 s instead, so it's quick to try.
+    const step = EASE * dt * (this.forced ? 4 : 1);
+    this.rain += Math.max(-step, Math.min(step, rain - this.rain));
+    this.storm += Math.max(-step, Math.min(step, storm - this.storm));
+    // Lightning, every 6 s or so in a full storm.
+    if (this.storm > 0.6 && Math.random() < dt * this.storm / 6) this.strike();
+    this.animate(dt);
+  }
+
+  // A guest: the host's sky ({ d, r, s, f }; see env()).
+  set(env) {
+    const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+    this.tod = ((n(env.d) % 1) + 1) % 1;
+    this.rain = Math.max(0, Math.min(1, n(env.r)));
+    this.storm = Math.max(0, Math.min(1, n(env.s)));
+    const f = n(env.f);
+    if (this.synced && f > this.flashes) this.strike();
+    this.flashes = f;
+    this.synced = true;
+  }
+
+  // The sky in a few numbers, for the host to send.
+  env() {
+    return { d: Math.round(this.tod * 1e5) / 1e5, r: Math.round(this.rain * 1e3) / 1e3, s: Math.round(this.storm * 1e3) / 1e3, f: this.flashes };
+  }
+
+  strike() {
+    this.flashes++;
+    this.pending.push([0, 1], [0.12 + Math.random() * 0.1, 0.6]);
+    if (Math.random() < 0.5) this.pending.push([0.35 + Math.random() * 0.2, 0.8]);
+    this.audio.thunder(0.5 + Math.random() * 2.2, 0.6 + Math.random() * 0.4);
+  }
+
+  // Flashes fading, wind, rain sound: every frame, host or guest.
+  animate(dt) {
+    this.time += dt;
+    this.flash = Math.max(0, this.flash - dt * 7);
+    for (const p of this.pending) {
+      p[0] -= dt;
+      if (p[0] <= 0) this.flash = Math.max(this.flash, p[1]);
+    }
+    this.pending = this.pending.filter((p) => p[0] > 0);
+    this.wind = this.storm * (0.6 + 0.4 * Math.sin(this.time * 0.3));
+    this.audio.update(this.rain, this.storm);
+  }
+
+  // "14:20"
+  get clockText() {
+    const m = Math.floor(this.tod * 24 * 60);
+    return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  }
+
+  get weatherName() {
+    return this.storm > 0.5 ? 'storm' : this.rain > 0.5 ? 'rain' : 'clear';
+  }
+
+  // How high the sun is: 1 overhead at noon, -1 underfoot at midnight.
+  get elevation() { return Math.sin((this.tod - 0.25) * Math.PI * 2); }
+
+  get sunDir() {
+    const a = (this.tod - 0.25) * Math.PI * 2;
+    return norm([Math.cos(a), Math.sin(a), 0.35]);
+  }
+
+  // Set the renderer's light, fog and sky colours for now.
+  light(renderer) {
+    const el = this.elevation;
+    const look = el < 0
+      ? blend(NIGHT, DUSK, smooth(-0.28, 0, el))
+      : blend(DUSK, NOON, smooth(0, 0.4, el));
+    let { top, horizon, sun, ambient, far } = look;
+    // Clouds: greyer and darker the worse the weather.
+    const grey = (c, k) => { const l = (c[0] * 0.3 + c[1] * 0.5 + c[2] * 0.2) * k; return [l, l * 1.02, l * 1.06]; };
+    const overcast = this.rain * 0.85;
+    top = mix(top, grey(horizon, 0.82 - 0.3 * this.storm), overcast);
+    horizon = mix(horizon, grey(horizon, 0.86 - 0.32 * this.storm), overcast);
+    sun = sun.map((c) => c * (1 - 0.6 * this.rain - 0.25 * this.storm));
+    ambient = ambient.map((c) => c * (1 + 0.06 * this.rain - 0.12 * this.storm));
+    far = far - 6 * this.rain - 5 * this.storm;
+    // Lightning lights everything up for a moment.
+    if (this.flash > 0) {
+      const f = this.flash;
+      ambient = ambient.map((c, i) => c + f * [0.7, 0.72, 0.85][i]);
+      top = mix(top, [190, 196, 220], f * 0.8);
+      horizon = mix(horizon, [200, 205, 225], f * 0.8);
+    }
+    // Sun by day, moon by night, never from too low.
+    let d = el >= 0 ? this.sunDir : this.sunDir.map((v) => -v);
+    if (d[1] < 0.25) d = norm([d[0], 0.25, d[2]]);
+    renderer.light = d;
+    renderer.sun = sun;
+    renderer.ambient = ambient;
+    renderer.fog.color = horizon.map((c) => Math.round(Math.max(0, Math.min(255, c))));
+    renderer.fog.near = Math.min(4, far * 0.2);
+    renderer.fog.far = far;
+    renderer.sky = { top, horizon: renderer.fog.color };
+  }
+
+  // Sun, moon and stars, drawn onto the sky right after renderer.clear()
+  // (the land and everything else then covers them).
+  drawHeavens(renderer) {
+    const el = this.elevation, clear = 1 - this.rain;
+    if (clear < 0.05) return;
+    const W = renderer.width, H = renderer.height, color = renderer.color;
+    const put = (x, y, rgb, a) => {
+      if (x < 0 || y < 0 || x >= W || y >= H) return;
+      const i = y * W + x, old = color[i];
+      const r = lerp(old & 255, rgb[0], a), g = lerp((old >> 8) & 255, rgb[1], a), b = lerp((old >> 16) & 255, rgb[2], a);
+      color[i] = 0xff000000 | (b << 16) | (g << 8) | r;
+    };
+    const disc = (at, rad, rgb, a, cut = null) => {
+      const [cx, cy] = at;
+      for (let y = -rad; y <= rad; y++) for (let x = -rad; x <= rad; x++) {
+        if (x * x + y * y > rad * rad + 1) continue;
+        if (cut && (x - cut[0]) ** 2 + (y - cut[1]) ** 2 <= rad * rad) continue;
+        put(Math.round(cx + x), Math.round(cy + y), rgb, a);
+      }
+    };
+    const stars = smooth(0.05, -0.25, el) * clear;
+    if (stars > 0.02) {
+      for (const s of STARS) {
+        const at = renderer.projectDir(s.d);
+        if (at) put(Math.round(at[0]), Math.round(at[1]), [230, 230, 255], stars * s.b * (0.75 + 0.25 * Math.sin(this.time * 3 + s.b * 40)));
+      }
+    }
+    const sun = this.sunDir;
+    if (el > -0.12) {
+      const at = renderer.projectDir(sun);
+      const low = smooth(0.25, 0, el);
+      if (at) {
+        disc(at, 9, [255, 220 - 60 * low, 150 - 70 * low], 0.25 * clear);
+        disc(at, 6, [255, 244 - 50 * low, 200 - 90 * low], clear);
+      }
+    }
+    if (el < 0.12) {
+      const at = renderer.projectDir(sun.map((v) => -v));
+      if (at) disc(at, 5, [226, 230, 236], clear * smooth(0.12, -0.05, el), [2, -1]);
+    }
+  }
+
+  // Rain: streaks falling round the camera at `eye`, hidden behind things
+  // nearer than them, see-through.
+  drawRain(renderer, eye, dt) {
+    const amount = this.rain;
+    const want = Math.round(amount * (340 + 360 * this.storm));
+    const drops = this.drops;
+    const BX = 9, BY = 7;
+    while (drops.length < want) {
+      drops.push([eye[0] + (Math.random() * 2 - 1) * BX, eye[1] + (Math.random() * 2 - 1) * BY, eye[2] + (Math.random() * 2 - 1) * BX]);
+    }
+    if (drops.length > want) drops.length = want;
+    if (!want) return;
+    const fall = 13 + 6 * this.storm, wx = this.wind * 5, wz = this.wind * 2;
+    const len = 0.06;
+    const v = renderer.view, p = renderer.proj, W = renderer.width, H = renderer.height;
+    const color = renderer.color, depth = renderer.depth;
+    const amb = renderer.ambient;
+    const tint = [170 * amb[0] + 70, 180 * amb[1] + 70, 200 * amb[2] + 70];
+    const toScreen = (x, y, z) => {
+      const vx = v[0] * x + v[4] * y + v[8] * z + v[12];
+      const vy = v[1] * x + v[5] * y + v[9] * z + v[13];
+      const vz = v[2] * x + v[6] * y + v[10] * z + v[14];
+      if (vz > -0.2) return null;
+      return [(p[0] * vx / -vz * 0.5 + 0.5) * W, (0.5 - p[5] * vy / -vz * 0.5) * H, -1 / vz];
+    };
+    const wrap = (d, r) => (d > r ? d - 2 * r : d < -r ? d + 2 * r : d);
+    for (const d of drops) {
+      d[0] += wx * dt; d[1] -= fall * dt; d[2] += wz * dt;
+      // Keep them in a box round the camera.
+      d[0] = eye[0] + wrap(d[0] - eye[0], BX);
+      d[1] = eye[1] + wrap(d[1] - eye[1], BY);
+      d[2] = eye[2] + wrap(d[2] - eye[2], BX);
+      const a = toScreen(d[0], d[1], d[2]);
+      const b = toScreen(d[0] - wx * len, d[1] + fall * len, d[2] - wz * len);
+      if (!a || !b) continue;
+      const steps = Math.min(40, Math.ceil(Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]))) + 1);
+      for (let i = 0; i < steps; i++) {
+        const t = steps > 1 ? i / (steps - 1) : 0;
+        const x = Math.round(lerp(a[0], b[0], t)), y = Math.round(lerp(a[1], b[1], t));
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        const k = y * W + x;
+        if (depth[k] > lerp(a[2], b[2], t)) continue; // something nearer
+        const old = color[k];
+        const r = ((old & 255) * 0.4 + tint[0] * 0.6) | 0, g = (((old >> 8) & 255) * 0.4 + tint[1] * 0.6) | 0, bb = (((old >> 16) & 255) * 0.4 + tint[2] * 0.6) | 0;
+        color[k] = 0xff000000 | (Math.min(255, bb) << 16) | (Math.min(255, g) << 8) | Math.min(255, r);
+      }
+    }
+  }
+}
+
+function blend(a, b, t) {
+  return {
+    top: mix(a.top, b.top, t), horizon: mix(a.horizon, b.horizon, t),
+    sun: mix(a.sun, b.sun, t), ambient: mix(a.ambient, b.ambient, t), far: lerp(a.far, b.far, t),
+  };
+}
+
+// Rain and thunder, made from noise.
+class SkyAudio {
+  constructor() {
+    this.ctx = null;
+    this.rainGain = null;
+    const start = () => this.start();
+    for (const ev of ['pointerdown', 'keydown', 'touchstart']) window.addEventListener(ev, start, { once: false, passive: true });
+    document.addEventListener('visibilitychange', () => {
+      if (!this.ctx) return;
+      if (document.hidden) this.ctx.suspend?.(); else this.ctx.resume?.();
+    });
+  }
+
+  start() {
+    if (this.ctx) { if (this.ctx.state === 'suspended' && !document.hidden) this.ctx.resume?.(); return; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try { this.ctx = new AC(); } catch { return; }
+    const ctx = this.ctx;
+    this.noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const data = this.noise.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    // Rain: noise through a band-pass, louder in a storm.
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    src.loop = true;
+    const band = ctx.createBiquadFilter();
+    band.type = 'bandpass';
+    band.frequency.value = 1400;
+    band.Q.value = 0.4;
+    const low = ctx.createBiquadFilter();
+    low.type = 'lowpass';
+    low.frequency.value = 4000;
+    this.rainGain = ctx.createGain();
+    this.rainGain.gain.value = 0;
+    src.connect(band).connect(low).connect(this.rainGain).connect(ctx.destination);
+    src.start();
+  }
+
+  update(rain, storm) {
+    if (!this.rainGain) return;
+    const target = rain * (0.07 + 0.07 * storm);
+    this.rainGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.5);
+  }
+
+  // A roll of thunder `delay` seconds from now.
+  thunder(delay, strength) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+    const t = ctx.currentTime + delay;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    src.playbackRate.value = 0.5;
+    src.loop = true;
+    const low = ctx.createBiquadFilter();
+    low.type = 'lowpass';
+    low.frequency.setValueAtTime(500, t);
+    low.frequency.exponentialRampToValueAtTime(90, t + 2.5);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.5 * strength, t + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.25 * strength, t + 0.6);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 3.2);
+    src.connect(low).connect(g).connect(ctx.destination);
+    src.start(t, Math.random(), 3.4);
+  }
+}

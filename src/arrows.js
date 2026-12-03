@@ -16,6 +16,7 @@ import { arrowMesh, arrowMatrix, ARROW_LEN } from './bow.js';
 import { multiply, translation, rotationY } from './math.js';
 import { transformPoint } from './character.js';
 import { strike } from './combat.js';
+import { groundY } from './terrain.js';
 
 export const GRAVITY = 9.8;
 const STEP = 0.08;          // metres between collision checks along the path
@@ -30,13 +31,13 @@ const NPC_R = 0.3, NPC_H = 1.78;
 // or null.
 export function pointHit(p, scene, bodies, ignore = null) {
   const [x, y, z] = p;
-  if (y <= 0) return { world: true };
+  if (y <= groundY(x, z)) return { world: true };
   for (const b of bodies) {
     if (b === ignore || !b.alive) continue;
     const s = b.character.scale;
-    if (y < NPC_H * s && (x - b.x) ** 2 + (z - b.z) ** 2 < (NPC_R * s) ** 2) return { body: b };
+    if ((x - b.x) ** 2 + (z - b.z) ** 2 < (NPC_R * s) ** 2 && y < groundY(b.x, b.z) + NPC_H * s) return { body: b };
   }
-  for (const c of scene.colliders) {
+  for (const c of (scene.collidersAt ? scene.collidersAt(x, z) : scene.colliders)) {
     if (y > (c.h ?? Infinity)) continue;
     if (c.type === 'circle') {
       if ((x - c.x) ** 2 + (z - c.z) ** 2 < c.r * c.r) return { world: true };

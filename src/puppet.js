@@ -12,6 +12,7 @@
 //   ap, s, l       aim pitch, punching side, arrow on the string
 //   fl, fa, sk, g  flinch, fall (dead), sink into the ground, gone
 
+import { groundY } from './terrain.js';
 import { WEAPONS } from './weapons.js';
 import { blobShadow, translationXZ } from './npc.js';
 import { drawBowString } from './bow.js';
@@ -99,14 +100,14 @@ export class Puppet {
       flinch: p.fl, attack: p.a, weapon: def.pose, block: p.b, aim: p.ai, draw: p.d, fire: p.f,
       aimPitch: p.ap, side: p.s, fall: p.fa,
     });
-    this.character.draw(renderer, this.x, this.z, this.h, -(p.sk ?? 0));
+    this.character.draw(renderer, this.x, this.z, this.h, groundY(this.x, this.z) - (p.sk ?? 0));
     if (def.strung) drawBowString(renderer, this.character, { loaded: p.l, aimAmt: p.ai }, eye);
   }
 
   // The name floating over their head (after the 3D drawing, like HUD bars).
   label(renderer) {
     if (!this.visible || !this.name) return;
-    const at = project(renderer, this.x, 2.05 * this.character.scale, this.z);
+    const at = project(renderer, this.x, groundY(this.x, this.z) + 2.05 * this.character.scale, this.z);
     if (!at || at[2] > 14) return;
     text(renderer, this.name, at[0], at[1] - 8, 1, rgb(230, 220, 190), { align: 'center' });
   }

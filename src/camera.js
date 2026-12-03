@@ -17,6 +17,8 @@
 // Switching views slides the camera along that same ray rather than
 // cutting, so you see yourself step out of (or into) your own head.
 
+import { groundY } from './terrain.js';
+
 // Camera offsets from the head, per third-person view (metres).
 const FREE = { back: 2.7, side: 0.55, up: 0.3 };
 const SHOULDER = { back: 1.75, side: 0.5, up: 0.2 };
@@ -115,7 +117,7 @@ function march(from, dir, headY, scene) {
 // Is a camera at (x, y, z) too close to anything? `fromY` is the head height
 // (used so a ceiling only counts when the player is under it).
 function blocked(x, y, z, fromY, scene) {
-  if (y < RADIUS + 0.05) return true; // ground
+  if (y < groundY(x, z) + RADIUS + 0.05) return true; // ground
   for (const c of scene.colliders) {
     if (y - RADIUS > (c.h ?? Infinity)) continue; // passing over it
     if (c.type === 'circle') {
@@ -131,3 +133,4 @@ function blocked(x, y, z, fromY, scene) {
   }
   return false;
 }
+

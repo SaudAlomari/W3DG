@@ -1,6 +1,8 @@
-// The foggy courtyard with a few code-built characters wandering around in
-// it, and you: seen from your own eyes, from just off your shoulder, or from
-// a free chase camera (V cycles).
+// A world grown from its seed (see terrain.js), under a sky that turns from
+// day to night and rains and storms (see sky.js), and you in it: seen from
+// your own eyes, from just off your shoulder, or from a free chase camera
+// (V cycles). No NPCs for now (the world itself comes first), but
+// everything below still handles them.
 //
 // Everyone (you and the NPCs) is a "body" that can be hit: melee swings,
 // arrows and flame all go through combat.js. Each frame, after everyone has
@@ -8,11 +10,11 @@
 // arrows and fire into flames, for the player and the NPCs alike.
 
 import { Renderer } from './renderer.js';
-import { perspective, lookAt, multiply, identity, translation, rotationX, rotationY } from './math.js';
-import { buildScene } from './scene.js';
+import { perspective, lookAt, identity } from './math.js';
+import { World, setWorld, groundY, seedFromId, WORLD_HALF } from './terrain.js';
+import { Sky, WEATHERS, DAY } from './sky.js';
+import { isFree } from './collide.js';
 import { Player } from './player.js';
-import { NPC } from './npc.js';
-import { LOOKS } from './character.js';
 import { ViewCamera, VIEWS, VIEW_NAMES } from './camera.js';
 import { Arrows, rayDistance, GRAVITY } from './arrows.js';
 import { meleeStrike, arrowDamage, strike } from './combat.js';
@@ -36,7 +38,12 @@ const renderer = new Renderer(canvas);
 renderer.fog.near = 3;
 renderer.fog.far = 20;
 
-const scene = buildScene();
+// The title screen's world, until you go into one of yours.
+const TITLE_SEED = 20261202;
+let scene = new World(TITLE_SEED);
+setWorld(scene);
+const sky = new Sky();
+sky.setSeed(TITLE_SEED);
 const player = new Player(canvas, scene.spawn);
 const FOV = 65; // degrees; aiming narrows it a little (weapon.zoom)
 const projFor = (deg) => perspective((deg * Math.PI) / 180, canvas.width / canvas.height, renderer.near, 100);
@@ -47,18 +54,9 @@ const arrows = new Arrows();
 const hud = new Hud();
 const gamepad = new Gamepad();
 
-// The cast: two of each temperament (see npc.js), each with a random weapon.
-// A weak one and a defensive one wait near the spawn point so you meet them
-// straight away; the hostile ones are further out.
-const look = (i, seed) => ({ ...LOOKS[i], seed });
-const npcs = [
-  new NPC(look(0, 1), 2.2, 11.5, 0.3, 1.0, 'weak'),
-  new NPC(look(1, 2), -4, 12, 2.2, 0.95, 'defensive'),
-  new NPC(look(2, 3), 10, -1, -1.2, 1.04, 'hostile'),
-  new NPC(look(1, 4), -11, -9, 0.8, 1.0, 'weak'),
-  new NPC(look(2, 5), 12, 11, -2.4, 0.98, 'defensive'),
-  new NPC(look(0, 6), -12, 3, 1.5, 1.02, 'hostile'),
-];
+// The cast (see npc.js): nobody for now, while the world itself is built.
+// (new NPC(look, x, z, heading, size, 'weak' | 'defensive' | 'hostile'))
+const npcs = [];
 const bodies = [player, ...npcs];
 const playerCollider = { type: 'circle', x: 0, z: 0, r: 0.35 };
 
@@ -184,7 +182,7 @@ function hostTick() {
   }
   for (const id of others.keys()) if (!host.players.some((g) => g.num === id)) others.delete(id);
   for (const id of remotes.keys()) if (!others.has(id)) remotes.delete(id);
-  if (host.players.length) host.broadcast(playerPose(player), npcs.map(npcPose), everyonePaused());
+  if (host.players.length) host.broadcast(playerPose(player), npcs.map(npcPose), everyonePaused(), sky.env());
 }
 
 function guestWorld(m) {
@@ -193,6 +191,7 @@ function guestWorld(m) {
   for (const id of others.keys()) if (!seen.has(id)) others.delete(id);
   (m.npcs ?? []).forEach((pose, i) => npcPuppets[i]?.set(pose));
   worldPaused = !!m.wp;
+  if (m.env && typeof m.env === 'object') sky.set(m.env);
 }
 
 // As a guest: something in the host's world hit us. Our own browser works
@@ -289,6 +288,7 @@ function joinWorld(hostName) {
     hit: guestHit,
   });
   worldPaused = false;
+  sky.synced = false; // our own clock's sky until the host's arrives
   guest.ask(hostName);
 }
 
@@ -297,6 +297,7 @@ const menu = new Menu(canvas, {
   play(world, char) {
     current = { world, char };
     tries = 0;
+    enterLand(world);
     player.setLook(lookFor(char.look));
     applySave(char.state);
     if (!lobby) {
@@ -362,12 +363,47 @@ function openPause() {
   menu.open('pause');
 }
 
+// The land of a world, from its seed (worlds made before seeds were kept
+// get one from their id), with its sky.
+function enterLand(world) {
+  const seed = Number.isInteger(world.seed) ? world.seed : seedFromId(world.id);
+  if (scene.seed !== seed >>> 0) {
+    scene = new World(seed);
+    setWorld(scene);
+  }
+  player.spawn = scene.spawn;
+  sky.setSeed(seed);
+}
+
+// Inside the world's edge (mountains rise there, and this is the wall).
+const LIMIT = WORLD_HALF - 40;
+function keepInside(b) {
+  b.x = Math.max(-LIMIT, Math.min(LIMIT, b.x));
+  b.z = Math.max(-LIMIT, Math.min(LIMIT, b.z));
+}
+
+// Not standing inside a tree or a rock: step out to the nearest free spot
+// (a save from before the land grew there, say).
+function unstick() {
+  scene.update(player.x, player.z, 0, player.x, player.z, 0);
+  for (let r = 0; r < 12; r += 0.5) {
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI * 2;
+      const x = player.x + Math.cos(a) * r, z = player.z + Math.sin(a) * r;
+      if (isFree(x, z, 0.45, scene.collidersAt(x, z))) { player.x = x; player.z = z; return; }
+      if (r === 0) break;
+    }
+  }
+}
+
 // Put the player where their character was saved (or at the spawn
 // point, fresh: `st` is null for a new character).
 function applySave(st) {
   player.respawn();
   if (!st) return;
   player.x = st.x; player.z = st.z;
+  keepInside(player);
+  unstick();
   player.yaw = st.yaw; player.pitch = st.pitch ?? 0;
   player.heading = player.yaw + Math.PI;
   for (const k of ['health', 'stamina', 'mana']) if (st[k] > 0) player.stats[k] = Math.min(player.stats.max[k], st[k]);
@@ -425,18 +461,35 @@ function updateHud(fps) {
   hudText.innerHTML =
     (netNote ? `<span style="color:#f97">${netNote}</span><br>` : '') +
     Object.entries(toggles).map(([c, n]) => flag(c, n)).join(' ') +
+    ` <span class="dim">[5] weather: ${sky.weatherName}${sky.forced || isGuest() ? '' : ' (auto)'} · [6] +2h · ${sky.clockText}</span><br>` +
     ` <span class="dim">[V] view ${VIEWS.indexOf(view.mode) + 1}: ${VIEW_NAMES[view.mode]} · [Q] ${player.weapon.name} · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
     (touch.wanted ? `<br><span class="dim">touch: left thumb move · ❚❚ pause · drag right side to look · ATTACK ${player.weapon.type === 'melee' ? 'swing' : 'hold + drag to aim, let go to ' + (player.weapon.type === 'rapid' ? 'lower (let go and tap again quickly to breathe fire)' : 'shoot') + ', drop on ✕ to cancel'}</span>` : '') +
     (gamepad.connected ? `<br><span class="dim">pad: L-stick move (L3 run) · R-stick look · RT ${player.weapon.type === 'melee' ? 'attack' : 'aim / fire'} · LT block · D-pad ◄► weapon · R3 view · Start pause</span>` : '') +
     (touch.wanted ? '' : `<br><span class="dim">WASD move · Shift run · mouse look (${look}) · ${player.weapon.hint} · Q / wheel switch weapon</span>`) +
-    `<br><span class="dim">${pools} · headbands: none = weak, <span style="color:#d6ac2c">gold</span> = defensive, <span style="color:#d0281c">red</span> = hostile${fighting ? ` · <span style="color:#f77">${fighting} after you</span>` : ''}</span>`;
+    `<br><span class="dim">${pools}${npcs.length ? ` · headbands: none = weak, <span style="color:#d6ac2c">gold</span> = defensive, <span style="color:#d0281c">red</span> = hostile` : ''}${fighting ? ` · <span style="color:#f77">${fighting} after you</span>` : ''}</span>`;
 }
 
 window.addEventListener('keydown', (e) => {
   if (toggles[e.code]) renderer.settings[toggles[e.code]] = !renderer.settings[toggles[e.code]];
   else if (e.code === 'KeyP' && !e.repeat) { if (menu.page === 'pause') menu.hooks.resume(); else openPause(); }
   else if (e.code === 'KeyV' && !e.repeat && !menu.active) cycleView();
+  else if (e.code === 'Digit5' && !e.repeat && mode === 'game') changeWeather();
+  else if (e.code === 'Digit6' && !e.repeat && mode === 'game') skipTime();
 });
+
+// Testing the sky: [5] picks the weather (clear, rain, storm, then back to
+// the world's own schedule), [6] jumps two hours ahead. Only whoever runs
+// the world can (everyone else gets their sky).
+function changeWeather() {
+  if (isGuest()) { say('ONLY THE HOST CAN CHANGE THE WEATHER'); return; }
+  const order = [null, ...WEATHERS];
+  sky.forced = order[(order.indexOf(sky.forced) + 1) % order.length];
+  say(sky.forced ? `WEATHER: ${sky.forced.toUpperCase()}` : 'WEATHER: THE WORLD\'S OWN AGAIN');
+}
+function skipTime() {
+  if (isGuest()) { say('ONLY THE HOST CAN CHANGE THE TIME'); return; }
+  sky.shift += DAY / 12;
+}
 
 function cycleView() {
   view.cycle();
@@ -545,6 +598,10 @@ function frame(now) {
   const targets = asGuest ? [player] : bodies;
   const remoteList = remoteBodies();
   const npcTargets = remoteList.length ? bodies.concat(remoteList) : bodies;
+  // The sky: ours by the clock, or the host's once it's arrived.
+  if (asGuest && sky.synced) sky.animate(dt); else sky.tick(dt);
+  // The land round us: what to draw, and what we can bump into.
+  scene.update(player.x, player.z, renderer.fog.far);
   if (!paused) {
     sinceSave += dt;
     if (sinceSave >= AUTOSAVE && player.alive) saveGame();
@@ -554,6 +611,7 @@ function frame(now) {
     const otherCol = otherColliders();
     const npcCol = asGuest ? npcPuppets.filter((p) => p.visible && !p.pose.dead).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.3 })) : npcs.map((n) => n.collider);
     player.update(dt, scene.colliders.concat(npcCol, otherCol));
+    keepInside(player);
     playerCollider.x = player.x;
     playerCollider.z = player.z;
     playerCollider.r = player.alive ? 0.35 : 0;
@@ -600,19 +658,20 @@ function frame(now) {
   for (const npc of npcs) npc.flames?.lights(renderer.lights);
   fov += (FOV - control.zoom - fov) * Math.min(1, dt * 10);
   renderer.setCamera(lookAt(eye, [eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]]), projFor(fov));
+  sky.light(renderer);
 
   renderer.clear();
+  sky.drawHeavens(renderer);
   for (const obj of scene.objects) renderer.drawMesh(obj, worldModel);
-  const spin = multiply(rotationY(time * 0.9), rotationX(time * 0.6));
   if (asGuest) for (const p of npcPuppets) p.draw(renderer, eye);
   else for (const npc of npcs) npc.draw(renderer, eye);
   for (const p of others.values()) p.draw(renderer, eye);
   player.draw(renderer, cam.firstPerson, cam.hideHead, eye);
   arrows.draw(renderer);
-  renderer.drawMesh(scene.floater, multiply(translation(0, 1.9 + Math.sin(time * 1.5) * 0.12, 0), spin));
   // Fire last: it's added on top of everything else.
   for (const npc of npcs) npc.flames?.draw(renderer);
   player.flames.draw(renderer);
+  sky.drawRain(renderer, eye, paused ? 0 : dt);
   for (const p of others.values()) p.label(renderer);
   if (!menu.active) hud.draw(renderer, player, asGuest ? [] : npcs);
   if (control.reticle && player.alive && !paused) reticle(control.reticle);
@@ -629,28 +688,33 @@ function finish(dt) {
   requestAnimationFrame(frame);
 }
 
-// Behind the title menu: the camera drifts slowly round the courtyard. The
-// world stands still (nobody walks, nobody fights) until you pick someone.
+// Behind the title menu: the camera drifts slowly round the standing
+// stones of the title screen's own world, under its sky.
 function titleFrame(dt) {
   time += dt;
+  sky.tick(dt);
   if (menu.page === 'look' && menu.look) { previewFrame(dt); return; }
-  const a = time * 0.06 + 0.6, r = 9.5;
-  const eye = [Math.sin(a) * r, 3.4, Math.cos(a) * r];
+  const a = time * 0.06 + 0.6, r = 10.5;
+  const sx = scene.spawn.x, sz = scene.spawn.z;
+  const eye = [sx + Math.sin(a) * r, 0, sz + Math.cos(a) * r];
+  eye[1] = groundY(eye[0], eye[2]) + 3.2;
+  scene.update(eye[0], eye[2], renderer.fog.far, eye[0], eye[2], 3);
   renderer.lights.length = 0;
-  renderer.setCamera(lookAt(eye, [0, 1.3, 0]), projFor(FOV));
+  renderer.setCamera(lookAt(eye, [sx, groundY(sx, sz) + 1.6, sz]), projFor(FOV));
+  sky.light(renderer);
   renderer.clear();
+  sky.drawHeavens(renderer);
   for (const obj of scene.objects) renderer.drawMesh(obj, worldModel);
   for (const npc of npcs) npc.draw(renderer, eye);
-  const spin = multiply(rotationY(time * 0.9), rotationX(time * 0.6));
-  renderer.drawMesh(scene.floater, multiply(translation(0, 1.9 + Math.sin(time * 1.5) * 0.12, 0), spin));
+  sky.drawRain(renderer, eye, dt);
   menu.draw(renderer);
   finish(dt);
 }
 
-// NEW CHARACTER's look page: the character being made stands in the
-// courtyard by the spawn point, turning slowly from side to side, on the right of the screen
-// (the options are on the left). Rebuilt whenever an option changes.
-const PREVIEW = { x: 0, z: 12.6 };
+// NEW CHARACTER's look page: the character being made stands among the
+// standing stones, turning slowly from side to side, on the right of the
+// screen (the options are on the left). Rebuilt whenever an option changes.
+const PREVIEW = { x: 0.5, z: 1.5 };
 let preview = null;      // { appearance, character }
 let previewTurn = 0;
 function previewFrame(dt) {
@@ -660,14 +724,19 @@ function previewFrame(dt) {
   }
   previewTurn += dt * 0.4;
   const c = preview.character, s = c.scale;
-  const eye = [PREVIEW.x - 0.85, 1.2 * s + 0.05, PREVIEW.z + 2.3];
+  const gy = groundY(PREVIEW.x, PREVIEW.z);
+  const eye = [PREVIEW.x - 0.85, gy + 1.2 * s + 0.05, PREVIEW.z + 2.3];
+  scene.update(eye[0], eye[2], renderer.fog.far, eye[0], eye[2], 3);
   renderer.lights.length = 0;
-  renderer.setCamera(lookAt(eye, [PREVIEW.x - 0.85, 1.0 * s, PREVIEW.z]), projFor(FOV));
+  renderer.setCamera(lookAt(eye, [PREVIEW.x - 0.85, gy + 1.0 * s, PREVIEW.z]), projFor(FOV));
+  sky.light(renderer);
   renderer.clear();
+  sky.drawHeavens(renderer);
   for (const obj of scene.objects) renderer.drawMesh(obj, worldModel);
   renderer.drawMesh(blobShadow(), translationXZ(PREVIEW.x, PREVIEW.z));
   c.pose({ walk: 0, run: 0, phase: 0, time, headYaw: Math.sin(time * 0.7) * 0.25, headPitch: 0, seed: preview.appearance.seed, attack: -1 });
-  c.draw(renderer, PREVIEW.x, PREVIEW.z, Math.sin(previewTurn) * 2.1, 0);
+  c.draw(renderer, PREVIEW.x, PREVIEW.z, Math.sin(previewTurn) * 2.1, gy);
+  sky.drawRain(renderer, eye, dt);
   menu.draw(renderer);
   finish(dt);
 }
@@ -675,4 +744,4 @@ function previewFrame(dt) {
 requestAnimationFrame(frame);
 
 // Small hook for automated checks: lets a test place the camera directly.
-window.__w3dg = { player, renderer, scene, npcs, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; } };
+window.__w3dg = { player, renderer, get scene() { return scene; }, sky, npcs, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; } };
