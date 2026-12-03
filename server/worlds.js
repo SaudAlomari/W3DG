@@ -26,7 +26,9 @@
 // owner invites, removes or deletes.
 //
 // What's stored:
-//   worlds/<id>            { id, name, owner, created, played, members: { username: { since, by } } }
+//   worlds/<id>            { id, name, owner, created, played, seed, members: { username: { since, by } } }
+//                          (seed: the land's random seed, see src/terrain.js; worlds made
+//                          before seeds have none and the game makes one from the id)
 //   chars/<id>/<username>  { name, look, created, played, playTime, state }
 //   uworlds/<username>     { ids: [...] }   the worlds a user owns or is a member of
 //
@@ -133,7 +135,7 @@ async function myWorlds(bucket, u) {
     if (!isMember(w, u)) return null;
     const c = await getJSON(bucket, charKey(id, u));
     return {
-      id, name: w.name, owner: w.owner, played: w.played ?? w.created,
+      id, name: w.name, owner: w.owner, played: w.played ?? w.created, seed: w.seed ?? null,
       role: w.owner === u ? 'owner' : c ? 'member' : 'invited',
       by: w.owner === u ? null : w.members[u]?.by ?? w.owner,
       players: 1 + Object.keys(w.members ?? {}).length,
@@ -151,7 +153,7 @@ async function detail(bucket, w, u) {
   const chars = await Promise.all([w.owner, ...names].map((m) => getJSON(bucket, charKey(w.id, m))));
   const members = [w.owner, ...names].map((m, i) => ({ username: m, owner: m === w.owner, char: chars[i]?.name ?? null }));
   const mine = chars[[w.owner, ...names].indexOf(u)];
-  return { id: w.id, name: w.name, owner: w.owner, created: w.created, members, me: charView(mine) };
+  return { id: w.id, name: w.name, owner: w.owner, created: w.created, seed: w.seed ?? null, members, me: charView(mine) };
 }
 
 // Deletes a world and every character in it.
@@ -191,10 +193,11 @@ async function route(bucket, request, parts, body, me) {
     const mine = await myWorlds(bucket, u);
     if (mine.filter((w) => w.role === 'owner').length >= MAX_OWNED) return [409, { error: `YOU CAN OWN ${MAX_OWNED} WORLDS AT MOST` }];
     const id = await newWorldId(bucket);
-    const w = { id, name, owner: u, created: Date.now(), played: Date.now(), members: {} };
+    const seed = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1; // 0 .. 2^31-1
+    const w = { id, name, owner: u, created: Date.now(), played: Date.now(), seed, members: {} };
     if (!await putJSON(bucket, worldKey(id), w, true)) return [409, { error: 'TRY AGAIN' }];
     await addToIndex(bucket, u, id);
-    return [200, { world: { id, name, owner: u, role: 'owner', players: 1, played: w.played, char: null } }];
+    return [200, { world: { id, name, owner: u, role: 'owner', players: 1, played: w.played, seed, char: null } }];
   }
 
   const id = parts[0];

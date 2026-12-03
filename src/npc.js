@@ -35,6 +35,7 @@
 // into the ground and, a little later, a new one of the same temperament
 // (with a fresh random weapon) walks in at a spot away from the player.
 
+import { groundY } from './terrain.js';
 import { Character } from './character.js';
 import { Mesh } from './mesh.js';
 import { Texture } from './texture.js';
@@ -358,7 +359,7 @@ export class NPC {
       lookPitch = -this.aimPitch * 0.5;
     } else if (this.watching) {
       lookYaw = Math.max(-1, Math.min(1, toPlayer));
-      lookPitch = -Math.atan2(player.eye()[1] - 1.65, playerDist) * 0.6;
+      lookPitch = -Math.atan2(player.eye()[1] - groundY(this.x, this.z) - 1.65, playerDist) * 0.6;
     } else if (this.state === 'idle') {
       lookYaw = Math.sin(this.time * 0.45) * Math.sin(this.time * 0.17 + this.seed) * 0.9;
       lookPitch = 0.05 * Math.sin(this.time * 0.3);
@@ -375,7 +376,7 @@ export class NPC {
     const dx = foe.x - this.x, dz = foe.z - this.z, dist = Math.hypot(dx, dz);
     const desired = Math.atan2(dx, dz);
     const off = Math.abs(wrap(desired - this.heading));
-    this.aimTarget = [foe.x, 1.2 * fs, foe.z];
+    this.aimTarget = [foe.x, groundY(foe.x, foe.z) + 1.2 * fs, foe.z];
     this.aimPitch = Math.atan2(1.2 * fs - 1.4 * s, dist);
     ai.cool -= dt;
     let speed = 0, running = false;
@@ -513,7 +514,7 @@ export class NPC {
       aim: this.control.aimAmt, draw: this.control.charge, fire: this.control.heat,
       aimPitch: this.aimPitch, side: this.control.side, fall: this.fall,
     });
-    this.character.draw(renderer, this.x, this.z, this.heading, -this.sink);
+    this.character.draw(renderer, this.x, this.z, this.heading, groundY(this.x, this.z) - this.sink);
     this.nock = this.weapon.strung ? drawBowString(renderer, this.character, this.control, eye) : null;
     this.muzzle = this.weapon.beam ? transformPoint(this.character.joint.held.world, GLOVE_TIP) : null;
   }
@@ -522,7 +523,7 @@ export class NPC {
 export function translationXZ(x, z) {
   const m = new Float32Array(16);
   m[0] = m[5] = m[10] = m[15] = 1;
-  m[12] = x; m[14] = z;
+  m[12] = x; m[13] = groundY(x, z) + 0.03; m[14] = z;
   return m;
 }
 

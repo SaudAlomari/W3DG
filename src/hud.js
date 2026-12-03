@@ -9,6 +9,7 @@
 //   hurt       the screen edges flash red when you're hit.
 //   death      the picture dims and reddens, with YOU DIED across it.
 
+import { groundY } from './terrain.js';
 import { text, rgb } from './font.js';
 
 const W = 320, H = 240;
@@ -66,7 +67,7 @@ export class Hud {
 
   npcBar(renderer, npc) {
     const v = renderer.view, p = renderer.proj;
-    const top = 1.98 * npc.character.scale;
+    const top = groundY(npc.x, npc.z) + 1.98 * npc.character.scale;
     // World -> clip space.
     const vx = v[0] * npc.x + v[4] * top + v[8] * npc.z + v[12];
     const vy = v[1] * npc.x + v[5] * top + v[9] * npc.z + v[13];

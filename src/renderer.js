@@ -38,7 +38,14 @@ export class Renderer {
     this.fog = { color: [96, 104, 112], near: 4, far: 22 };
     this.near = 0.1;
     this.light = normalize([0.4, 0.8, 0.5]);
-    this.ambient = 0.45;
+    // Light colours (1 = full white): `sun` comes from `light`'s direction,
+    // `ambient` from everywhere. sky.js changes them through the day.
+    this.sun = [0.75, 0.75, 0.75];
+    this.ambient = [0.45, 0.45, 0.45];
+    // Sky colours straight up and at the horizon ([r,g,b] 0..255). The
+    // horizon should match the fog so far-off land fades into it. Null:
+    // the background is just the fog colour.
+    this.sky = null;
     // Point lights, refilled each frame: { pos: [x,y,z], color: [r,g,b], radius }.
     // Colour is added to the polygon's shade per channel (1 = full white light).
     this.lights = [];
@@ -59,10 +66,48 @@ export class Renderer {
 
   clear() {
     const [r, g, b] = this.fog.color;
-    this.color.fill(0xff000000 | (b << 16) | (g << 8) | r);
+    if (this.sky && this.view && this.proj) this.drawSky();
+    else this.color.fill(0xff000000 | (b << 16) | (g << 8) | r);
     this.depth.fill(0);
     this.stats.triangles = 0;
     this.stats.meshes = 0;
+  }
+
+  // Fill the background with the sky: each row gets the colour of how far
+  // above the horizon it looks (below the horizon is fog colour), dithered.
+  drawSky() {
+    const v = this.view, ky = 1 / this.proj[5], W = this.width, H = this.height;
+    const { top, horizon } = this.sky;
+    const color = this.color, dt = this.ditherTable, dither = this.settings.dither;
+    for (let y = 0; y < H; y++) {
+      // World-space height of the view ray through this row (no roll).
+      const vy = (1 - (2 * (y + 0.5)) / H) * ky;
+      const e = (v[5] * vy - v[6]) / Math.sqrt(vy * vy + 1);
+      const t = e <= 0 ? 0 : Math.sqrt(Math.min(1, e * 1.6));
+      const r = horizon[0] + (top[0] - horizon[0]) * t;
+      const g = horizon[1] + (top[1] - horizon[1]) * t;
+      const b = horizon[2] + (top[2] - horizon[2]) * t;
+      const row = y * W, drow = (y & 3) << 2;
+      for (let k = 0; k < 4; k++) {
+        const d = dither ? dt[drow | k] : 0;
+        const cr = Math.max(0, Math.min(248, r + d)) & 0xf8, cg = Math.max(0, Math.min(248, g + d)) & 0xf8, cb = Math.max(0, Math.min(248, b + d)) & 0xf8;
+        const c = 0xff000000 | (cb << 16) | (cg << 8) | cr;
+        for (let x = k; x < W; x += 4) color[row + x] = c;
+      }
+    }
+  }
+
+  // Where a world-space direction lands on screen (for the sun, moon and
+  // stars), or null if it's behind the camera or off screen.
+  projectDir(d) {
+    const v = this.view, p = this.proj;
+    const vx = v[0] * d[0] + v[4] * d[1] + v[8] * d[2];
+    const vy = v[1] * d[0] + v[5] * d[1] + v[9] * d[2];
+    const vz = v[2] * d[0] + v[6] * d[1] + v[10] * d[2];
+    if (vz > -0.05) return null;
+    const sx = (p[0] * vx / -vz * 0.5 + 0.5) * this.width, sy = (0.5 - p[5] * vy / -vz * 0.5) * this.height;
+    if (sx < -20 || sx > this.width + 20 || sy < -20 || sy > this.height + 20) return null;
+    return [sx, sy];
   }
 
   present() {
@@ -131,7 +176,10 @@ export class Renderer {
       if (mesh.additive) {
         sr = sg = sb = 1; // glowing: no lighting
       } else {
-        sr = sg = sb = Math.min(1.2, this.ambient + lambert * 0.75);
+        const am = this.ambient, sun = this.sun;
+        sr = Math.min(1.2, am[0] + lambert * sun[0]);
+        sg = Math.min(1.2, am[1] + lambert * sun[1]);
+        sb = Math.min(1.2, am[2] + lambert * sun[2]);
         for (const L of this.lights) {
           const cx = (world[a * 3] + world[b * 3] + world[c * 3]) / 3 - L.pos[0];
           const cy = (world[a * 3 + 1] + world[b * 3 + 1] + world[c * 3 + 1]) / 3 - L.pos[1];

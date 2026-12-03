@@ -41,6 +41,7 @@
 // A to pick, B to go back). Text is typed on the keyboard or picked letter
 // by letter from the on-screen grid.
 
+import { seedFromId } from './terrain.js';
 import { text, textWidth, rgb, hasGlyph } from './font.js';
 import { OPTIONS, defaultAppearance, randomAppearance, optionName } from './appearance.js';
 import { settings, set as setSetting, DEFAULTS, MARGIN_MAX, MARGIN_STEP } from './settings.js';
@@ -922,7 +923,7 @@ export class Menu {
       case 'world': {
         const w = this.world, d = this.wd;
         text(renderer, w.name, W / 2, 26, 2, C.hi, { align: 'center' });
-        text(renderer, `WORLD ID: ${w.id.toUpperCase()}`, W / 2, 46, 1, C.head, { align: 'center' });
+        text(renderer, `WORLD ID: ${w.id.toUpperCase()}  SEED: ${w.seed ?? seedFromId(w.id)}`, W / 2, 46, 1, C.head, { align: 'center' });
         text(renderer, w.role === 'owner' ? 'YOUR WORLD' : `${w.owner}'S WORLD`, W / 2, 58, 1, C.text, { align: 'center' });
         if (!d) { text(renderer, 'LOADING' + '...'.slice(0, 1 + (this.time * 2 % 3 | 0)), W / 2, 76, 1, C.dim, { align: 'center' }); break; }
         if (d.me) {

@@ -130,10 +130,11 @@ export class Host {
 
   // Send each joined guest everyone else: the host, the other guests, NPCs,
   // and whether the whole world is paused.
-  broadcast(hostPose, npcs, wp) {
+  // `env` is the sky (time of day and weather, see sky.js).
+  broadcast(hostPose, npcs, wp, env) {
     const all = [{ id: 0, name: this.name, s: hostPose, k: this.look }, ...this.players.map((g) => ({ id: g.num, name: g.name, s: g.pose, k: g.look }))];
     for (const g of this.players) {
-      send(g.ch, { t: 'world', players: all.filter((p) => p.id !== g.num && p.s), npcs, wp: !!wp });
+      send(g.ch, { t: 'world', players: all.filter((p) => p.id !== g.num && p.s), npcs, wp: !!wp, env });
     }
   }
 
