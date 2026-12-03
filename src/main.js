@@ -376,7 +376,7 @@ function enterLand(world) {
 }
 
 // Inside the world's edge (mountains rise there, and this is the wall).
-const LIMIT = WORLD_HALF - 40;
+const LIMIT = WORLD_HALF - 40; // 500 m: as far as a save can hold
 function keepInside(b) {
   b.x = Math.max(-LIMIT, Math.min(LIMIT, b.x));
   b.z = Math.max(-LIMIT, Math.min(LIMIT, b.z));
