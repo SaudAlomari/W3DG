@@ -100,9 +100,18 @@ let sinceSave = 0;       // seconds played since the last save
 // a guest's browser about each hit, and that browser works out the block
 // and the damage. A guest's own hits don't count yet (they can't hurt the
 // NPCs), and players can't hurt each other.
+//
+// Going in never just waits: every step has its own time limit (net.js,
+// lobby.js), and on top of that the GOING IN page gives up after ENTER_WAIT
+// seconds, with the reason and a RETRY. A host that vanished without
+// leaving properly is noticed (no answer, no pings) and someone else takes
+// the world over.
 
 const NET_RATE = 1 / 15;            // seconds between pose updates
 const REJOIN_TRIES = 4;             // goes at getting back in after the host leaves
+const ENTER_WAIT = 50;              // seconds on the GOING IN page before giving up
+let enterStatus = '';               // what going in is doing now (for the GOING IN page)
+let enterStarted = 0;
 let lobby = null;                   // made once logged in and going into a world
 let host = null;                    // a Host, while running the world
 let guest = null;                   // a Guest, while joining / joined
@@ -215,6 +224,7 @@ function say(msg) { netNote = msg; netNoteUntil = performance.now() + 6000; }
 // In the game now (as host or guest): close the ENTERING page.
 function inGame() {
   tries = 0;
+  enterStatus = '';
   if (mode !== 'game') {
     mode = 'game';
     menu.close();
@@ -224,12 +234,15 @@ function inGame() {
 }
 
 // Ask the server who runs the world, then run it or join whoever does.
-async function enter() {
+// dead: the host we last asked, who never answered (the server then lets
+// someone else take over sooner).
+async function enter(dead = null) {
   const session = current;
-  if (!session) return;
+  if (!session || host || guest) return;
   tries++;
-  const r = await lobby.claim(session.world.id);
-  if (current !== session) return; // gave up meanwhile
+  enterStatus = lobby.connected ? 'ASKING THE SERVER' : 'REACHING THE SERVER';
+  const r = await lobby.claim(session.world.id, dead);
+  if (current !== session || host || guest) return; // gave up (or got in) meanwhile
   if (r.error) return failed(r.error);
   if (r.you) runWorld();
   else joinWorld(r.host);
@@ -238,9 +251,43 @@ async function enter() {
 function failed(why) {
   freeze();
   guest?.leave(); guest = null;
-  host?.closeAll(); host = null;
-  menu.notice(mode === 'game' ? 'DISCONNECTED' : "COULDN'T GO IN", why);
+  if (host) { host.closeAll(); host = null; lobby?.release(); }
+  enterStatus = '';
+  menu.notice(mode === 'game' ? 'DISCONNECTED' : "COULDN'T GO IN", why, current ? retry : null);
 }
+
+// Try going in again (RETRY on the DISCONNECTED / COULDN'T GO IN page).
+function retry() {
+  if (!current) return;
+  mode = 'title';
+  player.frozen = true;
+  tries = 0;
+  enterStarted = performance.now();
+  menu.open('waiting');
+  enter();
+}
+
+// Make sure the server still has us down as running the world (after our
+// connection to it dropped, or the page was in the background): if someone
+// else runs it now, join them instead.
+async function recheck() {
+  if (!host || !current) return;
+  const session = current;
+  const r = await lobby.claim(current.world.id, null, true);
+  if (r.error || r.you || !host || current !== session) return;
+  host.closeAll(); host = null;
+  if (r.host === account.username) return failed('YOU WENT INTO THIS WORLD FROM SOMEWHERE ELSE');
+  say(`${r.host} TOOK OVER THE WORLD`);
+  joinWorld(r.host);
+}
+
+// Every second: give up on going in after ENTER_WAIT seconds.
+setInterval(() => {
+  if (!current || mode === 'game' || menu.page !== 'waiting') return;
+  if (performance.now() - enterStarted > ENTER_WAIT * 1000) {
+    failed(enterStatus ? `TIMED OUT ${enterStatus}` : 'TIMED OUT');
+  }
+}, 1000);
 
 // We run the world. Taking over from a host who left: the NPCs carry on
 // from where we last saw them.
@@ -263,6 +310,7 @@ function runWorld() {
     },
     change() {},
   });
+  enterStatus = '';
   inGame();
 }
 
@@ -274,12 +322,15 @@ function joinWorld(hostName) {
       if (mode === 'game') say(`${hostName} IS RUNNING THE WORLD NOW`);
       inGame();
     },
-    end(why, hostLeft) {
+    connecting() { enterStatus = `CONNECTING TO ${hostName}`; },
+    end(why, how) {
       guest = null;
       others.clear();
-      if (hostLeft && current && tries < REJOIN_TRIES) {
+      if ((how === 'left' || how === 'silent') && current && tries < REJOIN_TRIES) {
         // Back in, staggered a little so one of us wins and the rest join them.
-        setTimeout(enter, 300 + Math.random() * 1200);
+        if (mode === 'game') say(`${why}: GETTING BACK IN...`);
+        enterStatus = 'TRYING AGAIN';
+        setTimeout(() => enter(how === 'silent' ? hostName : null), 300 + Math.random() * 1200);
         return;
       }
       failed(why);
@@ -289,6 +340,7 @@ function joinWorld(hostName) {
   });
   worldPaused = false;
   sky.synced = false; // our own clock's sky until the host's arrives
+  enterStatus = `ASKING ${hostName}`;
   guest.ask(hostName);
 }
 
@@ -297,6 +349,7 @@ const menu = new Menu(canvas, {
   play(world, char) {
     current = { world, char };
     tries = 0;
+    enterStarted = performance.now();
     enterLand(world);
     player.setLook(lookFor(char.look));
     applySave(char.state);
@@ -305,23 +358,23 @@ const menu = new Menu(canvas, {
       // Our connection to the server dropped and came back: claim the
       // world again if we're running it (the server forgot), or join
       // whoever took it over meanwhile.
-      lobby.transport.onReconnect = async () => {
-        if (!host || !current) return;
-        const r = await lobby.claim(current.world.id);
-        if (r.error || r.you || !host) return;
-        host.closeAll(); host = null;
-        joinWorld(r.host);
-      };
+      lobby.transport.onReconnect = recheck;
+      // The server gave our world to someone else (we looked gone).
+      lobby.onLost = (id) => { if (host && current?.world.id === id) recheck(); };
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') recheck(); });
     }
     menu.open('waiting');
     enter();
   },
   cancelJoin() {
     current = null;
+    enterStatus = '';
     guest?.leave(); guest = null;
     if (host) { host.closeAll(); host = null; lobby.release(); }
   },
   isGuest,
+  enterStatus: () => (enterStatus ? `${enterStatus}${tries > 1 ? ` (TRY ${tries})` : ''}` : ''),
+  enterSeconds: () => Math.floor((performance.now() - enterStarted) / 1000),
   worldPaused: () => everyonePaused(),
   world: () => current?.world ?? null,
   hostName: () => (host ? account.username : guest?.hostId ?? ''),

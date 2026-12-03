@@ -92,7 +92,8 @@ const REPEAT_DELAY = 0.38, REPEAT_RATE = 0.11;
 
 export class Menu {
   // hooks: play(world, char), cancelJoin(), resume(), saveGame() -> Promise<bool>,
-  // quit(), toTitle(), world(), hostName(), players(), isGuest(), touchShown()
+  // quit(), toTitle(), world(), hostName(), players(), isGuest(), touchShown(),
+  // enterStatus(), enterSeconds()
   constructor(canvas, hooks) {
     this.canvas = canvas;
     this.hooks = hooks;
@@ -582,7 +583,10 @@ export class Menu {
         list([{ label: 'CANCEL', act: () => this.back() }], 130);
         break;
       case 'notice':
-        list([{ label: 'OK', act: () => this.hooks.toTitle() }], 130);
+        list([
+          ...(this.noticeRetry ? [{ label: 'RETRY', act: () => this.noticeRetry() }] : []),
+          { label: this.noticeRetry ? 'BACK TO THE TITLE' : 'OK', act: () => this.hooks.toTitle() },
+        ], 130);
         break;
       case 'look': {
         // One row per option: LEFT / RIGHT (or clicking the < or > half)
@@ -701,8 +705,10 @@ export class Menu {
   }
 
   // A message page, e.g. after being kicked (main.js calls this).
-  notice(title, msg) {
+  // retry: if given, a RETRY button that calls it.
+  notice(title, msg, retry = null) {
     this.noticeTitle = title;
+    this.noticeRetry = retry;
     this.open('notice');
     this.say(msg);
   }
@@ -978,6 +984,11 @@ export class Menu {
       case 'waiting':
         text(renderer, this.world?.name ?? '', W / 2, 66, 2, C.hi, { align: 'center' });
         head('GOING IN' + '...'.slice(0, 1 + (this.time * 2 % 3 | 0)), 90);
+        {
+          // What it's doing, and for how long (it gives up by itself, see main.js).
+          const st = this.hooks.enterStatus(), t = this.hooks.enterSeconds();
+          if (st || t >= 3) text(renderer, `${st}${st && t >= 3 ? ' - ' : ''}${t >= 3 ? `${t}S` : ''}`, W / 2, 104, 1, C.dim, { align: 'center' });
+        }
         break;
       case 'players': {
         text(renderer, 'PLAYERS', W / 2, 20, 2, C.hi, { align: 'center' });
