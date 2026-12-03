@@ -578,6 +578,9 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Escape') closeGameMenu();
   else if (e.code === 'KeyQ' || e.code === 'ArrowLeft') gameMenu.step(-1);
   else if (e.code === 'KeyE' || e.code === 'ArrowRight') gameMenu.step(1);
+  else if (gameMenu.tabId !== 'map') return;
+  else if (e.code === 'Equal' || e.code === 'NumpadAdd') mapView.zoomBy(1.5);
+  else if (e.code === 'Minus' || e.code === 'NumpadSubtract') mapView.zoomBy(1 / 1.5);
 });
 
 // Testing the sky: [5] picks the weather (clear, rain, storm, then back to
@@ -598,7 +601,12 @@ function cycleView() {
   view.cycle();
   player.view = view.mode;
 }
-const padActions = { view: cycleView, pause: openPause, menu: toggleGameMenu, tab: (d) => gameMenu.step(d) };
+const padActions = {
+  view: cycleView, pause: openPause, menu: toggleGameMenu, tab: (d) => gameMenu.step(d),
+  // On the MAP tab: R3 zooms (2x, 3x, 1x), the right stick moves the view.
+  mapZoom: () => { if (gameMenu.tabId === 'map') mapView.cycleZoom(player); },
+  mapPan: (dx, dy) => { if (gameMenu.tabId === 'map') mapView.pan(dx, dy); },
+};
 const touch = new Touch(document.getElementById('stage'), player, padActions);
 
 // Loose an arrow from `from` so it comes down on `target`: aimed straight

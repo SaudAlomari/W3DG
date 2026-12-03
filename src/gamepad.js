@@ -13,7 +13,8 @@
 //   Select (Back)   pause
 //
 // In the game menu: LT / RT switch tabs, Start or B closes it, Select
-// pauses. You don't move or fight while it's open.
+// pauses. You don't move or fight while it's open. On the map, R3 zooms
+// (2x, 3x, 1x) and the right stick moves the view.
 //
 // Browsers only reveal a pad after a button on it is pressed while the
 // page is open, so press any button first.
@@ -29,6 +30,7 @@ const DEAD = 0.18;       // stick dead zone (pads rest a little off centre)
 const LOOK_YAW = 3.2;    // radians per second at full right-stick tilt
 const LOOK_PITCH = 2.2;
 const MAX_PITCH = 1.45;  // same as the mouse limit in player.js
+const MAP_PAN = 160;     // map pixels per second at full right-stick tilt
 // Analogue triggers count as pressed above PRESS and released below LET_GO,
 // so a trigger resting near the line doesn't flicker on and off.
 const PRESS = 0.5, LET_GO = 0.3;
@@ -64,7 +66,8 @@ export class Gamepad {
 
   // Read the pad and drive the player. `on` has callbacks for things that
   // belong to main.js: on.view() cycles the camera, on.pause() pauses,
-  // on.menu() opens / closes the game menu, on.tab(±1) switches its tab.
+  // on.menu() opens / closes the game menu, on.tab(±1) switches its tab,
+  // on.mapZoom() / on.mapPan(dx, dy) work the map.
   // `inMenu`: the game menu is open.
   update(dt, player, on, paused, inMenu = false) {
     const p = this.pad();
@@ -98,6 +101,10 @@ export class Gamepad {
       if (pressed(START) || pressed(B)) on.menu();
       else if (pressed(LT)) on.tab(-1);
       else if (pressed(RT)) on.tab(1);
+      else if (pressed(R3)) on.mapZoom();
+      // Push the stick the way you want to look: the map slides the other way.
+      const [lx, ly, l] = stick(p.axes[2] ?? 0, p.axes[3] ?? 0);
+      if (l) on.mapPan(-lx * l * MAP_PAN * dt, -ly * l * MAP_PAN * dt);
       return;
     }
     if (pressed(SELECT)) return;
