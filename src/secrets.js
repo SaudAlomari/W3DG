@@ -46,7 +46,19 @@ export class Secrets {
     }
   }
 
-  // Is there a rift open at stones `place` on game day `day`?
+  // Is this ruin cursed (and not yet cleansed)? `changes` is set by main.js.
+  isCursed(id) { return this.cursed.has(id) && !this.changes?.isCleansed(id); }
+
+  // The cursed place you're in, if any.
+  cursedAt(x, z) {
+    for (const id of this.cursed) {
+      const p = this.map.places[id];
+      if (Math.hypot(p.x - x, p.z - z) < p.r + 14 && this.isCursed(id)) return p;
+    }
+    return null;
+  }
+
+  // Is there a rift open at stones `place` on night `day`?
   riftOpen(place, day) { return h2(place.id, day, this.map.seed + 77) < RIFT_CHANCE; }
 
   // Rumours to tell: { place (id, or undefined), x, z, text(here) }.
@@ -59,7 +71,9 @@ export class Secrets {
       if (p.kind === 'dungeon') {
         at(p, (d) => `THERE IS A DOOR IN THE GROUND AT ${n}, ${d}. IRON, AND OLD. SOME WHO OPENED IT CAME BACK RICH. MOST DID NOT COME BACK.`);
       } else if (p.kind === 'ruin' && this.cursed.has(p.id)) {
-        at(p, (d) => `${n}, ${d}, IS CURSED. THE AIR GOES RED THERE AND THE DEAD GET UP AT NIGHT. ONLY HOLY WATER WILL CLEANSE IT.`);
+        at(p, (d) => (this.isCursed(p.id)
+          ? `${n}, ${d}, IS CURSED. THE AIR GOES RED THERE AND THE DEAD GET UP AT NIGHT. ONLY HOLY WATER WILL CLEANSE IT.`
+          : `SOMEONE LIFTED THE CURSE ON ${n}, ${d}. THE DEAD LIE STILL THERE NOW.`));
       } else if (p.kind === 'ruin' && !this.cursed.has(p.id)) {
         at(p, (d) => `OUTLAWS HAVE BEEN SEEN ROUND ${n}, ${d}. KEEP OFF THAT ROAD.`);
       } else if (p.kind === 'stones') {

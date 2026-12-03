@@ -13,14 +13,14 @@
 //   fl, fa, sk, g  flinch, fall (dead), sink into the ground, gone
 
 import { groundY } from './terrain.js';
-import { WEAPONS } from './weapons.js';
+import { WEAPONS, MONSTER_WEAPONS } from './weapons.js';
 import { blobShadow, translationXZ } from './npc.js';
 import { drawBowString } from './bow.js';
 import { text, rgb } from './font.js';
 
 const r3 = (v) => Math.round((v ?? 0) * 1000) / 1000;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
-const BY_ID = Object.fromEntries(WEAPONS.map((w) => [w.id, w]));
+const BY_ID = Object.fromEntries([...WEAPONS, ...MONSTER_WEAPONS].map((w) => [w.id, w]));
 
 // The pose of the local player.
 export function playerPose(p) {

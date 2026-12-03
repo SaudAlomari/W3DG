@@ -216,6 +216,7 @@ export class Player {
     this.yaw = this.spawn.yaw;
     this.pitch = 0;
     this.heading = this.yaw + Math.PI;
+    this.onRespawn?.();
   }
 
   // Read-outs of the weapon's state, for main.js and the HUD.

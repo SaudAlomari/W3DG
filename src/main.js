@@ -29,7 +29,7 @@ import { Puppet, playerPose, npcPose } from './puppet.js';
 import { Character } from './character.js';
 import { lookFor, cleanAppearance, sameAppearance } from './appearance.js';
 import { blobShadow, translationXZ } from './npc.js';
-import { getWorld, saveCharacter, saveOnExit } from './worlds.js';
+import { getWorld, saveCharacter, saveOnExit, getChanges, saveChanges } from './worlds.js';
 import './fullscreen.js';
 import { Touch } from './touch.js';
 import { MapView } from './mapview.js';
@@ -39,6 +39,10 @@ import { Knowledge } from './knowledge.js';
 import { Bag, useItem, itemName, itemAbout } from './items.js';
 import { Talk } from './talk.js';
 import { Secrets } from './secrets.js';
+import { Changes } from './changes.js';
+import { Monsters, lootOf } from './monsters.js';
+import { makeDungeon, makeIsland } from './pocket.js';
+import { Wonders } from './wonders.js';
 import { text as drawText, rgb } from './font.js';
 
 const canvas = document.getElementById('screen');
@@ -83,6 +87,16 @@ let knowledge = new Knowledge(scene.map);
 const bag = new Bag();
 let secrets = null;      // the world's secrets (made when going into it)
 let rumours = [];
+// What players changed in the world (changes.js): kept by whoever runs it.
+let changes = new Changes();
+let changesSent = -1, changesSaved = 0;
+society.changes = changes;
+let monsters = null;     // who turns up in the wild (monsters.js; whoever runs the world)
+// Down a dungeon or up on a sky island (pocket.js): `land` is what you walk
+// on and bump into, the World or the pocket.
+let land = scene;
+let pocket = null, pocketBack = null;
+const pockets = new Map();
 const talk = new Talk(canvas);
 let torch = 0;           // seconds of torchlight left
 const NO_COLLIDERS = [];
@@ -221,6 +235,10 @@ function hostTick() {
   }
   for (const id of others.keys()) if (!host.players.some((g) => g.num === id)) others.delete(id);
   for (const id of remotes.keys()) if (!others.has(id)) remotes.delete(id);
+  if (host.players.length && changesSent !== changes.version) {
+    changesSent = changes.version;
+    host.sendChanges(changes.save());
+  }
   if (host.players.length) {
     // Each guest gets the NPCs near them.
     const poses = npcs.map((n) => [n, { ...npcPose(n), i: n.id, k: n.kindKey }]);
@@ -355,7 +373,20 @@ function runWorld() {
       const r = await getWorld(world.id);
       return !!r.world?.members.some((m) => m.username === u && m.char);
     },
-    change() {},
+    // Someone came in or left: everyone gets the world's changes again.
+    change() { changesSent = -1; },
+    // A guest changed something (lifted a curse, emptied a hoard).
+    worldChange(c) { changes.apply(c, Math.floor(sky.clock() / DAY)); },
+  });
+  getChanges(world.id).then((r) => {
+    if (r.error || !current || current.world.id !== world.id) return;
+    const mine = changes.save();
+    changes.load(r.changes);
+    // Anything that happened before it arrived counts too.
+    for (const [k, d] of Object.entries(mine.d)) changes.dead[k] = d;
+    for (const id of mine.c) changes.cleansed[id] = 1;
+    for (const k of mine.l) changes.looted[k] = 1;
+    changes.dirty = mine.c.length + mine.l.length + Object.keys(mine.d).length > 0;
   });
   enterStatus = '';
   inGame();
@@ -384,6 +415,7 @@ function joinWorld(hostName) {
     },
     world: guestWorld,
     hit: guestHit,
+    changes: (c) => changes.load(c),
   });
   worldPaused = false;
   sky.synced = false; // our own clock's sky until the host's arrives
@@ -488,6 +520,7 @@ function toggleGameMenu() {
 // get one from their id), with its sky.
 function enterLand(world) {
   const seed = Number.isInteger(world.seed) ? world.seed : seedFromId(world.id);
+  leavePocket(true);
   if (scene.seed !== seed >>> 0) {
     scene = new World(seed);
     setWorld(scene);
@@ -496,8 +529,15 @@ function enterLand(world) {
     society.player = player;
     society.onRemove = (n) => arrows.drop(n.character);
     npcs = society.npcs;
+    land = scene;
+    pockets.clear();
   }
+  changes = new Changes();
+  society.changes = changes;
+  society.onDeath = onDeath;
   secrets = new Secrets(scene, society.people);
+  secrets.changes = changes;
+  monsters = new Monsters(scene, society, secrets);
   rumours = secrets.rumours();
   knowledge = new Knowledge(scene.map);
   player.spawn = scene.spawn;
@@ -559,9 +599,10 @@ function applySave(st) {
 // fresh, so that's what's saved.
 function snapshot() {
   const p = player, s = p.stats, dead = !p.alive;
+  const at = pocket && pocketBack ? pocketBack : p;
   return {
-    x: dead ? p.spawn.x : p.x, z: dead ? p.spawn.z : p.z,
-    yaw: dead ? p.spawn.yaw : p.yaw, pitch: dead ? 0 : p.pitch,
+    x: dead ? p.spawn.x : at.x, z: dead ? p.spawn.z : at.z,
+    yaw: dead ? p.spawn.yaw : at.yaw, pitch: dead ? 0 : p.pitch,
     view: view.mode, weapon: p.weapon.id,
     health: dead ? s.max.health : s.health, stamina: dead ? s.max.stamina : s.stamina, mana: dead ? s.max.mana : s.mana,
     home: { x: p.spawn.x, z: p.spawn.z, yaw: p.spawn.yaw, place: p.spawn.place ?? -1 },
@@ -579,6 +620,7 @@ async function saveGame(onExit = false) {
   char.playTime = (char.playTime ?? 0) + sinceSave;
   sinceSave = 0;
   if (onExit) { saveOnExit(world.id, char.state, char.playTime); return true; }
+  saveWorldChanges();
   const r = await saveCharacter(world.id, char.state, char.playTime);
   if (r.status === 404 && current) {
     current = null;
@@ -593,6 +635,7 @@ window.addEventListener('pagehide', () => saveGame(true));
 // Where you are, for the HUD (for now, while the world is being built).
 let whereAt = null, whereCache = '';
 function whereText() {
+  if (pocket) return pocket.dark ? 'underground' : 'in the sky';
   if (whereAt && Math.hypot(whereAt[0] - player.x, whereAt[1] - player.z) < 4) return whereCache;
   whereAt = [player.x, player.z];
   const w = scene.whereIs(player.x, player.z), p = w.place && knowledge.knows(w.place.id) ? w.place : null;
@@ -794,7 +837,140 @@ const bagInfo = {
     cleanse: () => cleanse?.() ?? null,
   }),
 };
-let cleanse = null;      // holy water's work (set by the curses, see below)
+let cleanse = () => wonders.cleanse();  // holy water's work
+
+// --- Secrets, dangers and changes to the world ------------------------------
+
+// Something changed in the world (changes.js): as a guest, the host is told
+// (and it's changed here at once too).
+function changed(c) {
+  changes.apply(c, Math.floor(sky.clock() / DAY));
+  if (isGuest()) guest.sendChange(c);
+}
+
+// Whoever runs the world saves its changes now and then.
+function saveWorldChanges() {
+  if (!current || isGuest() || !changes.dirty) return;
+  changes.dirty = false;
+  changesSaved = performance.now();
+  changes.prune(Math.floor(sky.clock() / DAY), 10);
+  saveChanges(current.world.id, changes.save()).then((r) => { if (r.error) changes.dirty = true; });
+}
+
+// Something died: if you killed it, what it had is yours.
+function onDeath(npc) {
+  if (npc.lastBy !== player) return;
+  const l = lootOf(npc);
+  const got = [];
+  for (const [id, n] of l.items) { bag.add(id, n); got.push(itemName(id, scene.map)); }
+  if (l.coins) { bag.coins += l.coins; got.push(`${l.coins} COINS`); }
+  if (got.length) tell(`YOU TAKE ${got.join(', ')}`);
+}
+
+// Moving the player somewhere else on the land at once.
+function teleport(x, z, yaw) {
+  player.x = x; player.z = z; player.yaw = yaw; player.heading = yaw + Math.PI;
+  keepInside(player);
+  unstick();
+  knowledge.visit(player.x, player.z);
+}
+
+function enterPocket(p) {
+  if (pocket) return;
+  pocketBack = { x: player.x, z: player.z, yaw: player.yaw };
+  pocket = p; land = p;
+  setWorld(p);
+  p.onDeath = onDeath;
+  p.npcs.length = 0; p.queue.length = 0;
+  for (const r of p.rooms) r.woken = false;
+  player.x = p.spawn.x; player.z = p.spawn.z; player.yaw = p.spawn.yaw; player.heading = p.spawn.yaw + Math.PI;
+  p.at = null;
+  p.update(player.x, player.z, 0);
+}
+
+// Out again (`quiet`: going somewhere else anyway, or died).
+function leavePocket(quiet = false) {
+  if (!pocket) return;
+  for (const n of pocket.npcs) arrows.drop(n.character);
+  pocket.npcs.length = 0;
+  pocket = null; land = scene;
+  setWorld(scene);
+  if (!quiet && pocketBack) teleport(pocketBack.x, pocketBack.z, pocketBack.yaw + Math.PI);
+  pocketBack = null;
+}
+player.onRespawn = () => leavePocket(true);
+
+function pocketFor(kind, thing) {
+  const k = `${kind}:${thing.id}`;
+  let p = pockets.get(k);
+  if (!p) {
+    p = kind === 'dungeon' ? makeDungeon(thing, scene) : makeIsland(thing, scene);
+    pockets.set(k, p);
+    if (pockets.size > 3) pockets.delete(pockets.keys().next().value);
+  }
+  return p;
+}
+
+// Using things in a pocket: the way out, the hoard.
+function pocketAct(act) {
+  if (act === 'out') return leavePocket();
+  if (act !== 'hoard') return;
+  const lord = pocket.npcs.find((n) => n.monster === 'lord' && n.alive);
+  if (lord && Math.hypot(lord.x - player.x, lord.z - player.z) < 12) return tell('THE DEAD LORD STANDS OVER HIS HOARD.');
+  if (changes.isLooted(pocket.key)) return tell('IT HAS BEEN EMPTIED. SOMEONE GOT HERE FIRST.');
+  changed({ t: 'loot', key: pocket.key });
+  const got = [];
+  const give = (id, n) => { bag.add(id, n); got.push(`${n > 1 ? `${n} ` : ''}${itemName(id, scene.map)}`); };
+  if (pocket.kind === 'dungeon') {
+    give('gem', 2 + Math.floor(Math.random() * 3));
+    if (Math.random() < 0.5) give('draught', 1);
+    const c = 40 + Math.floor(Math.random() * 50);
+    bag.coins += c; got.push(`${c} COINS`);
+  } else {
+    give('metal', 1); give('shard', 2);
+    const c = 30;
+    bag.coins += c; got.push(`${c} COINS`);
+  }
+  tell(`YOU TAKE ${got.join(', ')}`, 6);
+}
+
+const wonders = new Wonders({
+  player, bag, clock, tell,
+  get world() { return scene; },
+  get secrets() { return secrets; },
+  get knowledge() { return knowledge; },
+  inPocket: () => !!pocket,
+  talking: () => talk.open,
+  kill: () => { if (!player.dead) player.die(); },
+  teleport,
+  changed,
+  enterDungeon: (p) => { enterPocket(pocketFor('dungeon', p)); tell(`YOU GO DOWN INTO ${p.name}`); },
+  enterIsland: (isl) => { enterPocket(pocketFor('isle', isl)); tell('THE GROUND FALLS AWAY. YOU ARE IN THE SKY.', 5); },
+});
+extraUses.push(() => (pocket ? pocket.uses.map((u) => ({ ...u, act: () => pocketAct(u.act) })) : wonders.uses()));
+
+// Dark underground: only the torches (and yours) to see by.
+function pocketLight() {
+  if (!pocket?.dark) return;
+  renderer.fog.color = [8, 6, 10];
+  renderer.fog.near = 2;
+  renderer.fog.far = 19;
+  renderer.sun = [0.06, 0.05, 0.05];
+  renderer.ambient = [0.2, 0.18, 0.2];
+  renderer.sky = null;
+}
+
+// White over everything (being taken).
+function whiteout(k) {
+  if (k <= 0) return;
+  const c = renderer.color, a = Math.min(1, k), w = Math.round(255 * a);
+  for (let i = 0; i < c.length; i++) {
+    const v = c[i];
+    const r = v & 255, g = (v >> 8) & 255, b = (v >> 16) & 255;
+    const m = 1 - a;
+    c[i] = (0xff000000 | (((b * m + w) | 0) << 16) | (((g * m + w) | 0) << 8) | ((r * m + w) | 0)) >>> 0;
+  }
+}
 
 // Loose an arrow from `from` so it comes down on `target`: aimed straight
 // at it with a little loft added so gravity brings it down right there.
@@ -813,7 +989,7 @@ function loose(shooter, power, from, target, f) {
 // The player's arrow flies towards whatever is under the middle of the
 // screen (so the reticle is honest at any range).
 function playerLoose(power, eye, f) {
-  const dist = rayDistance(eye, f, scene, isGuest() ? [] : npcs, view.distance + 0.3);
+  const dist = rayDistance(eye, f, land, castHere(), view.distance + 0.3);
   loose(player, power, player.nock ?? player.eye(), [eye[0] + f[0] * dist, eye[1] + f[1] * dist, eye[2] + f[2] * dist], f);
 }
 
@@ -832,7 +1008,7 @@ function npcLoose(npc, power) {
 // camera: the thing under the reticle, or that far along the aim.
 function aimPoint(eye, f, reach) {
   const start = view.distance + 0.3;
-  const dist = rayDistance(eye, f, scene, isGuest() ? [] : npcs, start, start + reach);
+  const dist = rayDistance(eye, f, land, castHere(), start, start + reach);
   return [eye[0] + f[0] * dist, eye[1] + f[1] * dist, eye[2] + f[2] * dist];
 }
 
@@ -846,16 +1022,16 @@ function breathe(dt, eye, f, targets) {
   d = [d[0] / len, d[1] / len, d[2] / len];
   // Something right in your face: just go straight along the aim.
   if (len < 0.5 || d[0] * f[0] + d[1] * f[1] + d[2] * f[2] < 0.3) d = f;
-  player.flames.fire(from, d, w.range, dt, scene, targets, player, w.damage * player.power);
+  player.flames.fire(from, d, w.range, dt, land, targets, player, w.damage * player.power);
 }
 
 // An NPC breathes fire at its foe.
-function npcBreathe(dt, npc) {
+function npcBreathe(dt, npc, targets) {
   const w = npc.weapon;
   const from = npc.muzzle ?? [npc.x, 1.4, npc.z];
   const t = npc.aimTarget;
   const d = [t[0] - from[0], t[1] - from[1], t[2] - from[2]], l = Math.hypot(...d) || 1;
-  npc.flames.fire(from, [d[0] / l, d[1] / l, d[2] / l], w.range, dt, scene, bodies.concat(remoteBodies()), npc, w.damage * npc.power);
+  npc.flames.fire(from, [d[0] / l, d[1] / l, d[2] / l], w.range, dt, land, targets, npc, w.damage * npc.power);
 }
 
 // Aim reticle: four short ticks round the centre that close in as the
@@ -874,6 +1050,10 @@ function reticle({ close, full, hot }) {
   }
   if (full) { put(cx, cy, light); put(cx + 1, cy + 1, dark); }
 }
+
+// The NPCs where you are: a pocket's own, or (running the world) the
+// world's. A guest sees the world's as puppets instead.
+const castHere = () => (pocket ? pocket.npcs : isGuest() ? [] : npcs);
 
 let time = 0, last = performance.now(), frames = 0, fpsTimer = 0, fps = 0;
 
@@ -896,59 +1076,78 @@ function frame(now) {
   // there, open to attack) until everyone is in the menu.
   paused = testPause || everyonePaused();
   const asGuest = isGuest();
-  // A guest's hits land on nothing for now (see above). Hosting, the NPCs'
-  // hits can land on the other players too.
-  const targets = asGuest ? [player] : bodies;
+  // A guest's hits land on nothing in the world for now (see above), but
+  // do in a pocket (its dead are your own). Hosting, the NPCs' hits can
+  // land on the other players too.
+  const cast = castHere();
   const remoteList = remoteBodies();
-  const npcTargets = remoteList.length ? bodies.concat(remoteList) : bodies;
+  let targets = pocket || !asGuest ? bodies : [player];
   // The sky: ours by the clock, or the host's once it's arrived.
   if (asGuest && sky.synced) sky.animate(dt); else sky.tick(dt);
   // The land round us: what to draw, and what we can bump into.
-  scene.update(player.x, player.z, renderer.fog.far);
+  land.update(player.x, player.z, renderer.fog.far);
   if (!paused) {
     sinceSave += dt;
     if (sinceSave >= AUTOSAVE && player.alive) saveGame();
+    if (changes.dirty && performance.now() - changesSaved > 30000) saveWorldChanges();
     time += dt;
     for (const p of others.values()) p.update(dt);
     if (asGuest) for (const p of npcPuppets.values()) p.update(dt);
-    // The people round the players (whoever runs the world runs them).
+    // The people (and monsters) round the players (whoever runs the world runs them).
     if (!asGuest) {
-      society.focus = [player, ...remoteList];
+      society.focus = pocket ? remoteList : [player, ...remoteList];
       society.update(dt);
+      monsters?.update(dt);
     }
-    bodies = [player, ...npcs];
-    knowledge.visit(player.x, player.z);
+    pocket?.tick(player.x, player.z);
+    bodies = [player, ...cast];
+    if (!pocket) knowledge.visit(player.x, player.z);
+    wonders.update(dt);
     // Walked off (or they went for you, or died): the conversation ends.
     if (talk.open && talking && (Math.hypot(talking.x - player.x, talking.z - player.z) > 4 || talking.foe || (talking.alive === false) || talking.pose?.dead)) talk.close();
     torch = Math.max(0, torch - dt);
+    targets = pocket || !asGuest ? bodies : [player];
+    const npcTargets = !pocket && remoteList.length ? bodies.concat(remoteList) : bodies;
+    // Hosting from inside a pocket: the world's NPCs still go after the others.
+    const worldTargets = pocket && !asGuest ? [...npcs, ...remoteList] : null;
     const otherCol = otherColliders();
-    const npcCol = asGuest ? [...npcPuppets.values()].filter((p) => p.visible && !p.pose.dead && !(p.pose.fa > 0.5)).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.3 })) : npcs.filter((n) => !n.lying).map((n) => n.collider);
-    player.update(dt, scene.colliders.concat(npcCol, otherCol));
-    keepInside(player);
+    const npcCol = asGuest && !pocket ? [...npcPuppets.values()].filter((p) => p.visible && !p.pose.dead && !(p.pose.fa > 0.5)).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.3 })) : cast.filter((n) => !n.lying).map((n) => n.collider);
+    player.update(dt, land.colliders.concat(npcCol, otherCol));
+    if (pocket) pocket.contain(player); else keepInside(player);
     playerCollider.x = player.x;
     playerCollider.z = player.z;
     playerCollider.r = player.alive ? 0.35 : 0;
-    const dynamic = [playerCollider, ...npcs.map((n) => n.collider), ...otherCol];
     if (!asGuest) {
+      const dynamic = [playerCollider, ...npcs.map((n) => n.collider), ...otherCol];
       for (const npc of npcs) {
         const cols = society.nearPlayer(npc.x, npc.z, 26) ? scene.collidersAt(npc.x, npc.z) : NO_COLLIDERS;
         npc.update(dt, cols, dynamic, nearestPlayer(npc, remoteList));
       }
     }
+    if (pocket) {
+      const dynamic = [playerCollider, ...pocket.npcs.map((n) => n.collider), ...otherCol];
+      for (const npc of pocket.npcs) {
+        if (Math.hypot(npc.x - player.x, npc.z - player.z) > 40) continue;
+        npc.update(dt, pocket.collidersAt(npc.x, npc.z), dynamic, player);
+      }
+    }
     // Swings that connect this frame (anyone in a wedge in front, in reach).
     for (const b of targets) if (b.alive && b.control.struck) meleeStrike(b, b === player ? targets : npcTargets);
+    if (worldTargets) for (const b of npcs) if (b.alive && b.control.struck) meleeStrike(b, worldTargets);
     // NPC arrows and fire.
-    if (!asGuest) for (const npc of npcs) {
+    const shooters = asGuest ? (pocket ? pocket.npcs : []) : pocket ? [...npcs, ...pocket.npcs] : npcs;
+    for (const npc of shooters) {
       const c = npc.control;
+      const tg = npc.pocketed ? bodies : worldTargets ?? npcTargets;
       if (c.shot && npc.alive && npc.aimTarget) npcLoose(npc, c.shot.power);
       c.shot = null;
       if (!npc.flames) continue;
       const firing = npc.alive && c.firing && c.aimAmt > 0.6 && !!npc.aimTarget;
-      if (firing) npcBreathe(dt, npc);
-      npc.flames.update(dt, scene, npcTargets, firing);
+      if (firing) npcBreathe(dt, npc, tg);
+      npc.flames.update(dt, land, tg, firing);
     }
-    for (const npc of npcs) if (npc.vanished) { arrows.drop(npc.character); npc.vanished = false; }
-    arrows.update(dt, scene, asGuest ? targets : npcTargets);
+    for (const npc of shooters) if (npc.vanished) { arrows.drop(npc.character); npc.vanished = false; }
+    arrows.update(dt, land, worldTargets ? npcTargets.concat(worldTargets) : npcTargets);
     hud.update(dt, player);
   }
   // Send poses (also while paused, so others see you standing there).
@@ -962,7 +1161,7 @@ function frame(now) {
   // Aiming the bow from the free view borrows the shoulder view.
   view.aiming = player.aimView;
   player.view = view.active;
-  const cam = view.update(paused ? 0 : dt, player, scene);
+  const cam = view.update(paused ? 0 : dt, player, land);
   let eye = cam.eye, f = cam.forward;
   if (testCam) {
     // A test placed the camera (screenshots from above).
@@ -976,32 +1175,39 @@ function frame(now) {
   // Fire only once the arm is up, so it doesn't come out of a lowered hand.
   const firing = !paused && control.firing && control.aimAmt > 0.6;
   if (firing) breathe(dt, eye, f, targets);
-  if (!paused) player.flames.update(dt, scene, targets, firing);
+  if (!paused) player.flames.update(dt, land, targets, firing);
+  const seen = castHere();
   renderer.lights.length = 0;
   player.flames.lights(renderer.lights);
   if (torch > 0) renderer.lights.push({ pos: [player.x, groundY(player.x, player.z) + 2.2, player.z], color: [1.0, 0.7, 0.35], radius: 9 + Math.sin(time * 13) * 0.4 });
-  for (const npc of npcs) npc.flames?.lights(renderer.lights);
+  for (const npc of seen) npc.flames?.lights(renderer.lights);
+  if (pocket) pocket.lights(renderer.lights, player.x, player.z, time);
+  else wonders.lights(renderer.lights);
   fov += (FOV - control.zoom - fov) * Math.min(1, dt * 10);
   renderer.setCamera(lookAt(eye, [eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]]), projFor(fov));
   sky.light(renderer);
+  pocketLight();
+  wonders.tint(renderer);
 
   renderer.clear();
-  sky.drawHeavens(renderer);
-  for (const obj of scene.objects) renderer.drawMesh(obj, worldModel);
-  if (asGuest) for (const p of npcPuppets.values()) p.draw(renderer, eye);
-  else for (const npc of npcs) npc.draw(renderer, eye);
+  if (!pocket?.dark) sky.drawHeavens(renderer);
+  for (const obj of land.objects) renderer.drawMesh(obj, worldModel);
+  if (asGuest && !pocket) for (const p of npcPuppets.values()) p.draw(renderer, eye);
+  else for (const npc of seen) npc.draw(renderer, eye);
   for (const p of others.values()) p.draw(renderer, eye);
   player.draw(renderer, cam.firstPerson, cam.hideHead, eye);
   arrows.draw(renderer);
+  wonders.draw(renderer);
   // Fire last: it's added on top of everything else.
-  for (const npc of npcs) npc.flames?.draw(renderer);
+  for (const npc of seen) npc.flames?.draw(renderer);
   player.flames.draw(renderer);
-  sky.drawRain(renderer, eye, paused ? 0 : dt);
+  if (!pocket?.dark) sky.drawRain(renderer, eye, paused ? 0 : dt);
+  whiteout(wonders.whiteout);
   for (const p of others.values()) p.label(renderer);
-  if (!menu.active) hud.draw(renderer, player, asGuest ? [] : npcs);
+  if (!menu.active) hud.draw(renderer, player, seen);
   if (!menu.active) drawPrompts();
   if (!menu.active) talk.draw(renderer);
-  if (!menu.active) gameMenu.draw(renderer, scene, player, dt, { pad: gamepad.connected, touch: touch.wanted, info: bagInfo });
+  if (!menu.active) gameMenu.draw(renderer, scene, pocket && pocketBack ? Object.assign(Object.create(player), pocketBack) : player, dt, { pad: gamepad.connected, touch: touch.wanted, info: bagInfo });
   if (control.reticle && player.alive && !paused && !gameMenu.open) reticle(control.reticle);
   menu.draw(renderer);
   finish(dt);
@@ -1083,4 +1289,4 @@ window.__w3dg = {
     player.frozen = false;
   },
   mapView, gameMenu, openGameMenu, closeGameMenu,
-  player, renderer, get scene() { return scene; }, sky, get npcs() { return npcs; }, get society() { return society; }, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; }, setCam: (c) => { testCam = c; } };
+  player, renderer, get scene() { return scene; }, sky, get npcs() { return npcs; }, get society() { return society; }, get pocket() { return pocket; }, get secrets() { return secrets; }, get changes() { return changes; }, get monsters() { return monsters; }, wonders, bag, teleport, use, enterPocket, leavePocket, pocketFor, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; }, setCam: (c) => { testCam = c; } };

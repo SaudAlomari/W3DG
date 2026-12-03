@@ -155,6 +155,7 @@ export class Host {
       try { m = JSON.parse(e.data); } catch { return; }
       g.heard = performance.now();
       if (m.t === 'me' && g.state === 'in') g.pose = m.s;
+      else if (m.t === 'wc' && g.state === 'in') this.on.worldChange?.(m.c);
     };
     g.ch.onclose = () => this.drop(g);
     pc.onicecandidate = (e) => { if (e.candidate) this.lobby.send(g.id, { t: 'ice', c: e.candidate.toJSON() }); };
@@ -188,6 +189,12 @@ export class Host {
       // `npcs` may be a function of the guest (only those near them).
       send(g.ch, { t: 'world', players: all.filter((p) => p.id !== g.num && p.s), npcs: typeof npcs === 'function' ? npcs(g) : npcs, wp: !!wp, env });
     }
+  }
+
+  // What players changed in the world (changes.js), to every guest (and
+  // to one who just came in).
+  sendChanges(c, only = null) {
+    for (const g of this.players) if (!only || g === only) send(g.ch, { t: 'wc', c });
   }
 
   // Is every guest in their pause menu?
@@ -295,6 +302,12 @@ export class Guest {
     else if (m.t === 'kick') this.end('THE HOST LEFT', 'left');
     else if (m.t === 'world' && this.state === 'in') this.on.world(m);
     else if (m.t === 'hit' && this.state === 'in') this.on.hit(m);
+    else if (m.t === 'wc' && this.state === 'in') this.on.changes?.(m.c);
+  }
+
+  // Something we changed in the host's world (changes.js apply()).
+  sendChange(c) {
+    if (this.state === 'in') send(this.ch, { t: 'wc', c });
   }
 
   sendPose(s) {

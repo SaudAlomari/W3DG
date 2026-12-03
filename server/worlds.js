@@ -21,6 +21,8 @@
 //   POST /worlds/<id>/leave                a member leaves (character gone)
 //   POST /worlds/<id>/delete               owner only: the world and every
 //                                          character in it
+//   GET  /worlds/<id>/changes       -> { changes }  what players changed in it
+//   POST /worlds/<id>/changes { changes }  any member (whoever runs it saves)
 // The server checks every one of these: only members can read a world or
 // save into it, each member only writes their own character, and only the
 // owner invites, removes or deletes.
@@ -31,6 +33,10 @@
 //                          before seeds have none and the game makes one from the id)
 //   chars/<id>/<username>  { name, look, created, played, playTime, state }
 //   uworlds/<username>     { ids: [...] }   the worlds a user owns or is a member of
+//   wchanges/<id>          { d: { personId: day }, c: [placeId], l: ["dungeon:4"] }
+//                          what players changed in the world: the land itself comes
+//                          from the seed, so this is all that needs keeping (see
+//                          src/changes.js)
 //
 // A member who hasn't made a character in a world yet shows as INVITED.
 
@@ -40,7 +46,7 @@ export const MAX_OWNED = 2;
 const MAX_MEMBERS = 8;            // besides the owner
 const WORLD_NAME_MAX = 16;
 const CHAR_NAME_MAX = 12;
-const MAX_BODY = 4096;
+const MAX_BODY = 24576;          // a save carries the explored map (about 3 KB); changes up to ~12 KB
 const NAME = /^[A-Z0-9][A-Z0-9 '\-]*$/;   // what the game's font can draw
 const ID_CHARS = 'abcdefghjkmnpqrstuvwxyz23456789';
 export const WORLD_ID = /^[a-z0-9]{6}$/;
@@ -49,6 +55,19 @@ const VIEWS = ['first', 'shoulder', 'free'];
 const worldKey = (id) => `worlds/${id}`;
 const charKey = (id, u) => `chars/${id}/${u}`;
 const indexKey = (u) => `uworlds/${u}`;
+const changesKey = (id) => `wchanges/${id}`;
+
+// The world's changes, checked (the same rules as src/changes.js load()).
+function cleanChanges(o) {
+  if (!o || typeof o !== 'object') return null;
+  const out = { d: {}, c: [], l: [] };
+  if (o.d && typeof o.d === 'object') {
+    for (const [k, v] of Object.entries(o.d).slice(0, 600)) if (/^\d{1,7}$/.test(k) && Number.isInteger(v) && v >= 0 && v < 1e7) out.d[k] = v;
+  }
+  if (Array.isArray(o.c)) out.c = [...new Set(o.c.filter((id) => Number.isInteger(id) && id >= 0 && id < 1e5))].slice(0, 500);
+  if (Array.isArray(o.l)) out.l = [...new Set(o.l.filter((k) => typeof k === 'string' && /^[a-z]{1,10}:\d{1,6}$/.test(k)))].slice(0, 500);
+  return out;
+}
 
 // Read-change-write one JSON object, safely when two requests race: the
 // write only lands if nobody changed it since it was read, else try again.
@@ -113,7 +132,34 @@ function cleanState(s) {
     view: VIEWS.includes(s.view) ? s.view : 'first',
     weapon: /^[a-z0-9_-]{1,16}$/.test(s.weapon ?? '') ? s.weapon : 'sword',
     health: num(s.health, 0, 1000), stamina: num(s.stamina, 0, 1000), mana: num(s.mana, 0, 1000),
+    // Where they wake up (their inn, or where they first woke up).
+    home: s.home && typeof s.home === 'object'
+      ? { x: num(s.home.x, -2010, 2010), z: num(s.home.z, -2010, 2010), yaw: num(s.home.yaw, -100, 100), place: Math.round(num(s.home.place, -1, 999)) }
+      : null,
+    bag: cleanBag(s.bag),
+    know: cleanKnow(s.know),
   };
+}
+
+// What they carry (see src/items.js): { c: coins, i: { item: count } }.
+function cleanBag(b) {
+  if (!b || typeof b !== 'object') return null;
+  const out = { c: Math.max(0, Math.min(99999, Math.floor(Number(b.c) || 0))), i: {} };
+  if (b.i && typeof b.i === 'object') {
+    for (const [k, v] of Object.entries(b.i).slice(0, 60)) {
+      if (/^[a-z]{1,12}(:[0-9]{1,2})?$/.test(k) && Number.isInteger(v) && v > 0) out.i[k] = Math.min(999, v);
+    }
+  }
+  return out;
+}
+
+// What they know of the map (see src/knowledge.js): the explored squares
+// as base64 bits, and [place id, 1 heard of | 2 seen] pairs.
+function cleanKnow(k) {
+  if (!k || typeof k !== 'object') return null;
+  const e = typeof k.e === 'string' && k.e.length <= 3000 && /^[A-Za-z0-9+/=]*$/.test(k.e) ? k.e : '';
+  const p = Array.isArray(k.p) ? k.p.slice(0, 400).filter((x) => Array.isArray(x) && Number.isInteger(x[0]) && x[0] >= 0 && x[0] < 1000 && (x[1] === 1 || x[1] === 2)).map((x) => [x[0], x[1]]) : [];
+  return { e, p };
 }
 
 const charView = (c) => c && { name: c.name, look: c.look, created: c.created, played: c.played, playTime: c.playTime ?? 0, state: c.state ?? null };
@@ -160,6 +206,7 @@ async function detail(bucket, w, u) {
 async function deleteWorld(bucket, w) {
   const all = [w.owner, ...Object.keys(w.members ?? {})];
   await bucket.delete(worldKey(w.id));
+  await bucket.delete(changesKey(w.id));
   await bucket.delete(all.map((m) => charKey(w.id, m)));
   for (const m of all) await dropFromIndex(bucket, m, w.id);
 }
@@ -212,6 +259,7 @@ async function route(bucket, request, parts, body, me) {
     if (method !== 'GET') return [405, { error: 'NOT ALLOWED' }];
     return [200, { world: await detail(bucket, w, u) }];
   }
+  if (action === 'changes' && method === 'GET') return [200, { changes: await getJSON(bucket, changesKey(id)) }];
   if (method !== 'POST') return [405, { error: 'NOT ALLOWED' }];
 
   switch (action) {
@@ -238,6 +286,12 @@ async function route(bucket, request, parts, body, me) {
       if (!c) return [409, { error: 'MAKE A CHARACTER FIRST' }];
       // When the world was last played (not on every save: once a minute).
       if (now - (w.played ?? 0) > 60000) await update(bucket, worldKey(id), (v) => { if (!v) return false; v.played = now; return v; });
+      return [200, { ok: true }];
+    }
+    case 'changes': {
+      const ch = cleanChanges(body.changes);
+      if (!ch) return [400, { error: 'BAD CHANGES' }];
+      await putJSON(bucket, changesKey(id), ch);
       return [200, { ok: true }];
     }
     case 'invite': {

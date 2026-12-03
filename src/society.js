@@ -21,6 +21,7 @@ import { NPC } from './npc.js';
 import { Character } from './character.js';
 import { WEAPONS, UNARMED } from './weapons.js';
 import { Life, plan } from './life.js';
+import { makeBody } from './monsters.js';
 
 const ACTIVE = 52;          // metres from a player: someone out and about appears
 const INDOORS = 16;         // ...or indoors, or asleep (hidden behind walls anyway)
@@ -122,7 +123,7 @@ export class Society {
     for (const n of [...this.npcs]) {
       const d = this.distance(n.x, n.z);
       if (d > KEEP && (!n.foe || d > KEEP + 30)) this.remove(n);
-      else if (n.person && n.gone) this.remove(n);
+      else if (n.gone) this.remove(n);
     }
     cand.sort((a, b) => a[0] - b[0]);
     this.want = cand.slice(0, Math.max(0, MAX - this.npcs.length)).map(([, p, pl]) => ({ id: p.id, p, pl }));
@@ -144,7 +145,7 @@ export class Society {
   // A body for an NPC the host told us about (we're a guest): a person by
   // their id, or something else by its kind (`key`, see monsters.js).
   bodyFor(id, key) {
-    if (key) return this.makeBody?.(key) ?? null;
+    if (key) return makeBody(key);
     const p = this.people.person(id);
     return p ? this.body(p) : null;
   }
@@ -185,6 +186,7 @@ export class Society {
   // Someone died: remember it (world change).
   died(npc) {
     if (npc.person && this.changes) this.changes.kill(npc.person.id, this.day);
+    this.onDeath?.(npc);
   }
 
   clear() {

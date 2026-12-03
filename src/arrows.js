@@ -35,8 +35,8 @@ export function pointHit(p, scene, bodies, ignore = null) {
   if (y <= groundY(x, z)) return { world: true };
   for (const b of bodies) {
     if (b === ignore || !b.alive) continue;
-    const s = b.character.scale;
-    if ((x - b.x) ** 2 + (z - b.z) ** 2 < (NPC_R * s) ** 2 && y < groundY(b.x, b.z) + NPC_H * s) return { body: b };
+    const s = b.character.scale, r = b.character.hitR ?? NPC_R * s;
+    if ((x - b.x) ** 2 + (z - b.z) ** 2 < r * r && y < groundY(b.x, b.z) + (b.character.hitH ?? NPC_H * s)) return { body: b };
   }
   for (const c of (scene.collidersAt ? scene.collidersAt(x, z) : scene.colliders)) {
     if (y > (c.h ?? Infinity)) continue;

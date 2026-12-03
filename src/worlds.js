@@ -54,6 +54,8 @@ export const invite = (id, username) => call(`/worlds/${id}/invite`, { username 
 export const removeMember = (id, username) => call(`/worlds/${id}/remove`, { username });
 export const leaveWorld = (id) => call(`/worlds/${id}/leave`, {});
 export const deleteWorld = (id) => call(`/worlds/${id}/delete`, {});
+export const getChanges = (id) => call(`/worlds/${id}/changes`);
+export const saveChanges = (id, changes) => call(`/worlds/${id}/changes`, { changes });
 
 // Saving as the page closes: a plain-text beacon the browser sends even
 // after the page is gone (it can't carry a header, so the token rides in

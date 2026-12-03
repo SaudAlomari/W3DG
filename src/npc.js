@@ -455,6 +455,7 @@ export class NPC {
   onHit(hit) {
     this.barTimer = 6;
     this.talking = null;
+    if (hit.by && hit.by !== this) this.lastBy = hit.by;
     if (this.lying) { this.lying = 0; this.life?.wake(this); }
     this.onAttacked?.(hit);
     const k = hit.blocked ? 0.35 : 1;
