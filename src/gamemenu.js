@@ -7,8 +7,12 @@
 // go. Switch tabs with Q / E or the arrow keys, LT / RT on a gamepad, or by
 // clicking / tapping a tab. M opens it straight on MAP. Tab, Esc, Start,
 // B, ✕ (top right) or M on the map closes it.
+//
+// On the MAP tab: mouse wheel or two fingers zoom, left-drag or one finger
+// drags the map (mapview.js has the pad's R3 / right stick and + / -).
 
 import { text, textWidth, rgb } from './font.js';
+import { MAP_BOX } from './mapview.js';
 
 const W = 320, H = 240;
 const BAR_Y = 3, BAR_H = 13;
@@ -49,12 +53,87 @@ export class GameMenu {
     });
     canvas.addEventListener('click', (e) => {
       if (!this.open || document.pointerLockElement) return;
+      if (this.dragged) { this.dragged = false; return; }
       const i = this.itemAt(e);
       if (i < 0) return;
       const it = this.items[i];
       if (it.close) this.onClose();
       else this.tab = it.tab;
     });
+
+    // The map: drag with the left button, wheel to zoom.
+    this.drag = null;     // { x, y } last canvas point while dragging the map
+    this.dragged = false; // the last press moved the map (so it's no click)
+    canvas.addEventListener('mousedown', (e) => {
+      if (!this.onMap() || e.button !== 0) return;
+      const [x, y] = this.point(e);
+      if (!this.mapView.inside(x, y)) return;
+      this.drag = { x, y };
+      this.dragged = false;
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!this.drag) return;
+      if (!this.onMap()) { this.drag = null; return; }
+      const [x, y] = this.point(e);
+      if (Math.abs(x - this.drag.x) + Math.abs(y - this.drag.y) > 0) this.dragged = true;
+      this.mapView.pan(x - this.drag.x, y - this.drag.y);
+      this.drag = { x, y };
+    });
+    window.addEventListener('mouseup', () => { this.drag = null; });
+    canvas.addEventListener('wheel', (e) => {
+      if (!this.onMap()) return;
+      e.preventDefault();
+      const [x, y] = this.point(e);
+      // Mouse wheels send big steps, trackpads a stream of small ones.
+      const d = Math.max(-200, Math.min(200, e.deltaMode ? e.deltaY * 40 : e.deltaY));
+      this.mapView.zoomBy(Math.pow(1.0018, -d), x, y);
+    }, { passive: false });
+
+    // Fingers on the map: one drags it, two pinch to zoom (and drag).
+    this.touches = new Map(); // identifier -> [x, y] canvas point
+    const fingers = () => [...this.touches.values()];
+    const pinch = () => {
+      const [a, b] = fingers();
+      return { d: Math.hypot(a[0] - b[0], a[1] - b[1]), x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 };
+    };
+    canvas.addEventListener('touchstart', (e) => {
+      if (!this.onMap()) return;
+      for (const t of e.changedTouches) {
+        const p = this.point(t);
+        if (this.mapView.inside(...p) && this.touches.size < 2) this.touches.set(t.identifier, p);
+      }
+    }, { passive: true });
+    canvas.addEventListener('touchmove', (e) => {
+      if (!this.touches.size) return;
+      e.preventDefault();
+      if (!this.onMap()) { this.touches.clear(); return; }
+      const before = this.touches.size === 2 ? pinch() : null;
+      let dx = 0, dy = 0;
+      for (const t of e.changedTouches) {
+        const old = this.touches.get(t.identifier);
+        if (!old) continue;
+        const p = this.point(t);
+        dx += p[0] - old[0]; dy += p[1] - old[1];
+        this.touches.set(t.identifier, p);
+      }
+      if (before) {
+        // Zoom round the middle of the two fingers, then follow it.
+        const now = pinch();
+        if (before.d > 2) this.mapView.zoomBy(now.d / before.d, before.x, before.y);
+        this.mapView.pan(now.x - before.x, now.y - before.y);
+      } else this.mapView.pan(dx, dy);
+    }, { passive: false });
+    const lift = (e) => { for (const t of e.changedTouches) this.touches.delete(t.identifier); };
+    canvas.addEventListener('touchend', lift);
+    canvas.addEventListener('touchcancel', lift);
+  }
+
+  onMap() { return this.open && this.tabId === 'map' && !document.pointerLockElement; }
+
+  // A mouse event or touch, in canvas pixels.
+  point(e) {
+    const r = this.canvas.getBoundingClientRect();
+    return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H];
   }
 
   // Tab boxes, left to right from the left edge, and ✕ on the right.
@@ -85,8 +164,7 @@ export class GameMenu {
   }
 
   itemAt(e) {
-    const r = this.canvas.getBoundingClientRect();
-    const x = (e.clientX - r.left) / r.width * W, y = (e.clientY - r.top) / r.height * H;
+    const [x, y] = this.point(e);
     return this.items.findIndex((it) => x >= it.x - 1 && x < it.x + it.w + 1 && y >= it.y - 2 && y < it.y + it.h + 2);
   }
 
@@ -118,6 +196,14 @@ export class GameMenu {
     // Which buttons switch tabs, beside the ✕.
     const hint = pad ? 'LT RT' : touch ? '' : 'Q E';
     if (hint) text(renderer, hint, W - 8 - BAR_H, BAR_Y + 3, 1, C.dim, { align: 'right' });
+    // How to zoom, under the map's left edge.
+    if (TABS[this.tab].id === 'map') {
+      // Bottom right (the health bars are bottom left).
+      const zoom = Math.round(this.mapView.zoom * 10) / 10;
+      const zoomHint = `${pad ? 'R3' : touch ? 'PINCH' : 'WHEEL'} ZOOM ${zoom}X`;
+      text(renderer, zoomHint, W - 4, MAP_BOX.y + MAP_BOX.h + 4, 1, zoom > 1 ? C.text : C.dim, { align: 'right' });
+      if (zoom > 1) text(renderer, pad ? 'R-STICK MOVE' : 'DRAG MOVE', W - 4, MAP_BOX.y + MAP_BOX.h + 14, 1, C.dim, { align: 'right' });
+    }
 
     const t = TABS[this.tab];
     if (t.id === 'map') {

@@ -73,7 +73,10 @@ health, stamina and mana. The NPCs aren't saved yet.
 menu: tabs along the top for CHARACTER, BAG and MAP. Only MAP works so far;
 the other two say *coming later*. Switch tabs with Q / E or the left / right
 arrows, LT / RT on a gamepad, or by clicking or tapping a tab. Tab, Esc,
-Start, B or the ✕ closes it. The world never stops for the game menu (even
+Start, B or the ✕ closes it. On the map, zoom from 1x to 3x with the mouse
+wheel, two fingers, + / -, or R3 on the pad (2x, 3x, back to 1x); zoomed
+in, drag with the left button or a finger, or push the right stick, to
+move round. You're the small triangle pointing the way you face. The world never stops for the game menu (even
 on your own): you stand still while it's open and can still be attacked.
 
 Menus: arrows or WASD and Enter / Esc, the mouse, or the gamepad (D-pad or
