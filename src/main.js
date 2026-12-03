@@ -33,6 +33,7 @@ import { getWorld, saveCharacter, saveOnExit } from './worlds.js';
 import './fullscreen.js';
 import { Touch } from './touch.js';
 import { MapView } from './mapview.js';
+import { GameMenu } from './gamemenu.js';
 
 const canvas = document.getElementById('screen');
 const renderer = new Renderer(canvas);
@@ -55,6 +56,10 @@ const arrows = new Arrows();
 const hud = new Hud();
 const gamepad = new Gamepad();
 const mapView = new MapView();
+// Tab / Start / ☰: the game menu (tabs; only MAP for now). The world keeps
+// going behind it.
+const gameMenu = new GameMenu(canvas, mapView);
+gameMenu.onClose = () => closeGameMenu();
 
 // The cast (see npc.js): nobody for now, while the world itself is built.
 // (new NPC(look, x, z, heading, size, 'weak' | 'defensive' | 'hostile'))
@@ -73,7 +78,8 @@ let testPause = false;
 //
 // After logging in you pick a world (or add one, then make your character
 // for it). Playing puts your character where they were last saved in that
-// world. In game, P (or Start) brings up the pause menu. The game saves your
+// world. In game, P (or gamepad Select) brings up the pause menu, and Tab
+// (or Start) the game menu (gamemenu.js). The game saves your
 // character to the server, inside the world, every AUTOSAVE seconds, when
 // the tab is hidden or closed, and on SAVE GAME / QUIT.
 
@@ -385,6 +391,7 @@ const menu = new Menu(canvas, {
   resume() {
     menu.close();
     player.frozen = false;
+    gamepad.sync();
     capture();
   },
   saveGame,
@@ -414,8 +421,28 @@ function capture() {
 
 function openPause() {
   if (mode !== 'game' || menu.active) return;
+  gameMenu.hide();
   freeze();
   menu.open('pause');
+}
+
+// The game menu: you stop where you are (and let go of everything) while
+// the world carries on round you; the mouse is freed for clicking tabs.
+function openGameMenu(tab) {
+  if (mode !== 'game' || menu.active) return;
+  freeze();
+  gameMenu.show(tab);
+  if (document.pointerLockElement) document.exitPointerLock();
+}
+function closeGameMenu() {
+  if (!gameMenu.open) return;
+  gameMenu.hide();
+  player.frozen = false;
+  gamepad.sync();
+  capture();
+}
+function toggleGameMenu() {
+  if (gameMenu.open) closeGameMenu(); else openGameMenu();
 }
 
 // The land of a world, from its seed (worlds made before seeds were kept
@@ -527,10 +554,10 @@ function updateHud(fps) {
     (netNote ? `<span style="color:#f97">${netNote}</span><br>` : '') +
     Object.entries(toggles).map(([c, n]) => flag(c, n)).join(' ') +
     ` <span class="dim">[5] weather: ${sky.weatherName}${sky.forced || isGuest() ? '' : ' (auto)'} · [6] +2h · ${sky.clockText}</span><br>` +
-    `<span class="dim">${whereText()} · [M] map</span><br>` +
+    `<span class="dim">${whereText()} · [Tab] game menu · [M] map</span><br>` +
     ` <span class="dim">[V] view ${VIEWS.indexOf(view.mode) + 1}: ${VIEW_NAMES[view.mode]} · [Q] ${player.weapon.name} · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
-    (touch.wanted ? `<br><span class="dim">touch: left thumb move · ❚❚ pause · drag right side to look · ATTACK ${player.weapon.type === 'melee' ? 'swing' : 'hold + drag to aim, let go to ' + (player.weapon.type === 'rapid' ? 'lower (let go and tap again quickly to breathe fire)' : 'shoot') + ', drop on ✕ to cancel'}</span>` : '') +
-    (gamepad.connected ? `<br><span class="dim">pad: L-stick move (L3 run) · R-stick look · RT ${player.weapon.type === 'melee' ? 'attack' : 'aim / fire'} · LT block · D-pad ◄► weapon · R3 view · Start pause</span>` : '') +
+    (touch.wanted ? `<br><span class="dim">touch: left thumb move · ❚❚ pause · ☰ game menu · drag right side to look · ATTACK ${player.weapon.type === 'melee' ? 'swing' : 'hold + drag to aim, let go to ' + (player.weapon.type === 'rapid' ? 'lower (let go and tap again quickly to breathe fire)' : 'shoot') + ', drop on ✕ to cancel'}</span>` : '') +
+    (gamepad.connected ? `<br><span class="dim">pad: L-stick move (L3 run) · R-stick look · RT ${player.weapon.type === 'melee' ? 'attack' : 'aim / fire'} · LT block · D-pad ◄► weapon · R3 view · Start game menu · Select pause</span>` : '') +
     (touch.wanted ? '' : `<br><span class="dim">WASD move · Shift run · mouse look (${look}) · ${player.weapon.hint} · Q / wheel switch weapon</span>`) +
     `<br><span class="dim">${pools}${npcs.length ? ` · headbands: none = weak, <span style="color:#d6ac2c">gold</span> = defensive, <span style="color:#d0281c">red</span> = hostile` : ''}${fighting ? ` · <span style="color:#f77">${fighting} after you</span>` : ''}</span>`;
 }
@@ -538,10 +565,19 @@ function updateHud(fps) {
 window.addEventListener('keydown', (e) => {
   if (toggles[e.code]) renderer.settings[toggles[e.code]] = !renderer.settings[toggles[e.code]];
   else if (e.code === 'KeyP' && !e.repeat) { if (menu.page === 'pause') menu.hooks.resume(); else openPause(); }
-  else if (e.code === 'KeyV' && !e.repeat && !menu.active) cycleView();
+  else if (e.code === 'KeyV' && !e.repeat && !menu.active && !gameMenu.open) cycleView();
   else if (e.code === 'Digit5' && !e.repeat && mode === 'game') changeWeather();
   else if (e.code === 'Digit6' && !e.repeat && mode === 'game') skipTime();
-  else if (e.code === 'KeyM' && !e.repeat && mode === 'game' && !menu.active) mapView.toggle();
+  else if (mode !== 'game' || menu.active) return;
+  else if (e.code === 'Tab') { e.preventDefault(); if (!e.repeat) toggleGameMenu(); }
+  else if (e.code === 'KeyM' && !e.repeat) {
+    if (!gameMenu.open) openGameMenu('map');
+    else if (gameMenu.tabId === 'map') closeGameMenu();
+    else gameMenu.show('map');
+  } else if (!gameMenu.open) return;
+  else if (e.code === 'Escape') closeGameMenu();
+  else if (e.code === 'KeyQ' || e.code === 'ArrowLeft') gameMenu.step(-1);
+  else if (e.code === 'KeyE' || e.code === 'ArrowRight') gameMenu.step(1);
 });
 
 // Testing the sky: [5] picks the weather (clear, rain, storm, then back to
@@ -562,7 +598,7 @@ function cycleView() {
   view.cycle();
   player.view = view.mode;
 }
-const padActions = { view: cycleView, pause: openPause };
+const padActions = { view: cycleView, pause: openPause, menu: toggleGameMenu, tab: (d) => gameMenu.step(d) };
 const touch = new Touch(document.getElementById('stage'), player, padActions);
 
 // Loose an arrow from `from` so it comes down on `target`: aimed straight
@@ -651,10 +687,12 @@ function frame(now) {
   last = now;
   menu.update(dt);
   paused = menu.active || testPause;
+  // Another menu came up (or we left the game): the game menu goes.
+  if (gameMenu.open && (menu.active || mode !== 'game')) gameMenu.hide();
   // The menu reads the pad itself while it's up.
-  if (!menu.active) gamepad.update(dt, player, padActions, paused);
+  if (!menu.active) gamepad.update(dt, player, padActions, paused, gameMenu.open);
   else player.padMove = null;
-  touch.update(mode === 'game' && !menu.active, mode === 'game' && menu.page === 'settings');
+  touch.update(mode === 'game' && !menu.active, mode === 'game' && menu.page === 'settings', gameMenu.open);
   if (mode === 'title') { titleFrame(dt); return; }
   // With others in the world it doesn't stop for a menu (you just stand
   // there, open to attack) until everyone is in the menu.
@@ -741,8 +779,8 @@ function frame(now) {
   sky.drawRain(renderer, eye, paused ? 0 : dt);
   for (const p of others.values()) p.label(renderer);
   if (!menu.active) hud.draw(renderer, player, asGuest ? [] : npcs);
-  if (!menu.active) mapView.draw(renderer, scene, player, dt);
-  if (control.reticle && player.alive && !paused) reticle(control.reticle);
+  if (!menu.active) gameMenu.draw(renderer, scene, player, dt, { pad: gamepad.connected, touch: touch.wanted });
+  if (control.reticle && player.alive && !paused && !gameMenu.open) reticle(control.reticle);
   menu.draw(renderer);
   finish(dt);
 }
@@ -822,5 +860,5 @@ window.__w3dg = {
     menu.close();
     player.frozen = false;
   },
-  mapView,
+  mapView, gameMenu, openGameMenu, closeGameMenu,
   player, renderer, get scene() { return scene; }, sky, npcs, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; } };

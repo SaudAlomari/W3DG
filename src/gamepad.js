@@ -9,7 +9,11 @@
 //                   all work exactly like the mouse button (see weapons.js)
 //   LT              right mouse: block, or cancel an aim
 //   D-pad left/right  switch weapon (previous / next)
-//   Start           pause
+//   Start           game menu (open / close)
+//   Select (Back)   pause
+//
+// In the game menu: LT / RT switch tabs, Start or B closes it, Select
+// pauses. You don't move or fight while it's open.
 //
 // Browsers only reveal a pad after a button on it is pressed while the
 // page is open, so press any button first.
@@ -19,7 +23,7 @@
 // change, so the weapon controllers can't tell which device you used.
 
 // Standard-mapping button indices.
-const LT = 6, RT = 7, START = 9, L3 = 10, R3 = 11, LEFT = 14, RIGHT = 15;
+const B = 1, LT = 6, RT = 7, SELECT = 8, START = 9, L3 = 10, R3 = 11, LEFT = 14, RIGHT = 15;
 
 const DEAD = 0.18;       // stick dead zone (pads rest a little off centre)
 const LOOK_YAW = 3.2;    // radians per second at full right-stick tilt
@@ -59,8 +63,10 @@ export class Gamepad {
   }
 
   // Read the pad and drive the player. `on` has callbacks for things that
-  // belong to main.js: on.view() cycles the camera, on.pause() toggles pause.
-  update(dt, player, on, paused) {
+  // belong to main.js: on.view() cycles the camera, on.pause() pauses,
+  // on.menu() opens / closes the game menu, on.tab(±1) switches its tab.
+  // `inMenu`: the game menu is open.
+  update(dt, player, on, paused, inMenu = false) {
     const p = this.pad();
     this.connected = !!p;
     if (!p) {
@@ -68,28 +74,34 @@ export class Gamepad {
       return;
     }
     this.name = p.id;
-    const now = new Set();
-    p.buttons.forEach((b, i) => {
-      // Triggers use the analogue value with hysteresis; others are plain.
-      const v = typeof b === 'object' ? b.value : b;
-      const down = (i === LT || i === RT)
-        ? v > (this.held.has(i) ? LET_GO : PRESS)
-        : (typeof b === 'object' ? b.pressed : v > 0.5);
-      if (down) now.add(i);
-    });
+    const now = this.read(p);
     const prev = this.held;
     const pressed = (i) => now.has(i) && !prev.has(i);
     const released = (i) => !now.has(i) && prev.has(i);
 
-    if (pressed(START)) on.pause();
+    if (pressed(SELECT)) on.pause();
     if (paused) {
-      // Only Start counts while paused; other buttons are looked at again
+      // Only Select counts while paused; other buttons are looked at again
       // on resume, so a trigger let go during the pause still lets go.
-      if (now.has(START)) this.held.add(START); else this.held.delete(START);
+      if (now.has(SELECT)) this.held.add(SELECT); else this.held.delete(SELECT);
       player.padMove = null;
       return;
     }
     this.held = now;
+
+    if (inMenu) {
+      // The game menu: the player was let go of when it opened (main.js),
+      // so the buttons only work the menu.
+      player.padMove = null;
+      this.sprint = false;
+      if (pressed(SELECT)) return;
+      if (pressed(START) || pressed(B)) on.menu();
+      else if (pressed(LT)) on.tab(-1);
+      else if (pressed(RT)) on.tab(1);
+      return;
+    }
+    if (pressed(SELECT)) return;
+    if (pressed(START)) { on.menu(); return; }
 
     // Triggers: exactly the mouse buttons.
     if (pressed(RT)) player.primaryDown();
@@ -116,6 +128,30 @@ export class Gamepad {
       player.pitch -= ly * l * LOOK_PITCH * dt;
       player.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, player.pitch));
     }
+  }
+
+  // The buttons down on pad `p` now. Triggers use the analogue value with
+  // hysteresis; others are plain.
+  read(p) {
+    const now = new Set();
+    p.buttons.forEach((b, i) => {
+      const v = typeof b === 'object' ? b.value : b;
+      const down = (i === LT || i === RT)
+        ? v > (this.held.has(i) ? LET_GO : PRESS)
+        : (typeof b === 'object' ? b.pressed : v > 0.5);
+      if (down) now.add(i);
+    });
+    return now;
+  }
+
+  // Back in the game from a menu: buttons held right now (the Select that
+  // closed the pause menu, say) don't count as fresh presses. The triggers
+  // are left out so one held on the way back still works as usual.
+  sync() {
+    const p = this.pad();
+    if (!p) return;
+    const now = this.read(p);
+    for (const i of now) if (i !== LT && i !== RT) this.held.add(i);
   }
 
   // The pad went away: let go of anything it was holding.
