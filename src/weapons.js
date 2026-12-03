@@ -280,6 +280,14 @@ export const UNARMED = {
   swingTime: 1, hitAt: 1, reach: 0, arc: 0, damage: 0, stamina: 0, hint: '',
 };
 
+// What monsters fight with (never in a player's hands): teeth and claws.
+export const MONSTER_WEAPONS = [
+  { id: 'bite', name: 'bite', type: 'melee', hand: 'R', mesh: null, pose: 'none', swingTime: 0.75, hitAt: 0.5, reach: 1.7, arc: 0.8, damage: 11, stamina: 5, hint: '' },
+  { id: 'fangs', name: 'fangs', type: 'melee', hand: 'R', mesh: null, pose: 'none', swingTime: 0.9, hitAt: 0.55, reach: 2.1, arc: 0.9, damage: 16, stamina: 5, hint: '' },
+  { id: 'claws', name: 'claws', type: 'melee', hand: 'R', mesh: null, pose: 'fists', swingTime: 0.55, hitAt: 0.45, reach: 1.5, arc: 0.9, damage: 13, stamina: 5, hint: '' },
+  { id: 'voidfire', name: 'void fire', type: 'rapid', hand: 'R', mesh: null, pose: 'none', holdAfter: 0.3, aimSpeed: 0.6, zoom: 0, beam: 'flame', range: 7, damage: 9, mana: 14, hint: '' },
+];
+
 export const TYPES = { melee: Melee, single: SingleShot, rapid: RapidShot };
 
 export function controlFor(def) {

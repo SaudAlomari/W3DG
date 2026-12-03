@@ -111,10 +111,11 @@ export function randomWeapon() {
 
 export class NPC {
   // `temper`: 'weak' | 'defensive' | 'hostile'. `weapon`: an entry of WEAPONS.
-  constructor(look, x, z, heading = 0, scale = 1, temper = 'weak', weapon = randomWeapon()) {
+  // `character`: an already-built Character to use (society.js keeps them).
+  constructor(look, x, z, heading = 0, scale = 1, temper = 'weak', weapon = randomWeapon(), character = null) {
     this.temper = temper;
     if (temper === 'weak') weapon = UNARMED;
-    this.character = new Character({ ...look, band: TEMPERS[temper].band }, scale);
+    this.character = character ?? new Character({ ...look, band: look.noBand ? null : TEMPERS[temper].band }, scale);
     this.seed = look.seed;
     this.x = x;
     this.z = z;
@@ -265,10 +266,17 @@ export class NPC {
     } else if (this.foe) {
       ({ desired, speed, running } = this.fight(dt, staticColliders));
       turnRate = FIGHT_TURN;
-    } else if (this.watching) {
+    } else if (this.talking) {
+      // Someone's talking to us: stand and face them.
+      desired = Math.atan2(this.talking.x - this.x, this.talking.z - this.z);
+      this.watching = false;
+    } else if (this.watching && !this.life?.busy) {
       // Stop and look. Turn the body only if the head can't reach.
       if (this.state === 'walk') { this.state = 'idle'; this.timer = 1.5; }
       if (Math.abs(toPlayer) > 0.9) desired = this.heading + toPlayer;
+    } else if (this.life) {
+      // Going about their day (see life.js).
+      ({ desired, speed } = this.life.steer(dt, this, staticColliders));
     } else if (this.state === 'idle') {
       this.timer -= dt;
       if (this.timer <= 0) {
@@ -282,7 +290,7 @@ export class NPC {
         }
       }
     }
-    if (!this.foe && !this.threat && this.state === 'walk' && this.target) {
+    if (!this.life && !this.foe && !this.threat && this.state === 'walk' && this.target) {
       const tx = this.target.x - this.x, tz = this.target.z - this.z;
       const dist = Math.hypot(tx, tz);
       desired = Math.atan2(tx, tz);
@@ -321,8 +329,10 @@ export class NPC {
       this.x += Math.sin(dir) * speed * dt;
       this.z += Math.cos(dir) * speed * dt;
     }
-    resolveCircle(this, RADIUS, staticColliders);
-    resolveCircle(this, RADIUS, others, this.collider);
+    if (!this.lying && !this.ghost) {
+      resolveCircle(this, RADIUS, staticColliders);
+      resolveCircle(this, RADIUS, others, this.collider);
+    }
     this.collider.x = this.x;
     this.collider.z = this.z;
     const moved = Math.hypot(this.x - ox, this.z - oz);
@@ -444,6 +454,10 @@ export class NPC {
   // A blow landed (see combat.js strike).
   onHit(hit) {
     this.barTimer = 6;
+    this.talking = null;
+    if (hit.by && hit.by !== this) this.lastBy = hit.by;
+    if (this.lying) { this.lying = 0; this.life?.wake(this); }
+    this.onAttacked?.(hit);
     const k = hit.blocked ? 0.35 : 1;
     this.flinch = Math.max(this.flinch, k);
     this.push = [hit.dx * 3.2 * k, hit.dz * 3.2 * k];
@@ -462,6 +476,7 @@ export class NPC {
   }
 
   die() {
+    this.onDied?.();
     this.dead = 0.001;
     this.foe = null;
     this.primary = this.secondary = false;
@@ -476,7 +491,7 @@ export class NPC {
     this.flinch = Math.max(0, this.flinch - dt * 2.2);
     if (this.dead > CORPSE) this.sink = Math.min(1.2, (this.dead - CORPSE) / SINK * 1.2);
     if (this.sink >= 1.2 && !this.gone) { this.gone = true; this.vanished = true; }
-    if (this.dead > RESPAWN) this.respawn(colliders, player);
+    if (this.dead > RESPAWN && !this.life) this.respawn(colliders, player);
   }
 
   // A replacement walks in: same temperament, fresh random weapon, at a free
@@ -506,15 +521,16 @@ export class NPC {
   // `eye`: the camera position (the bowstring turns to face it).
   draw(renderer, eye) {
     if (this.gone) return;
-    if (!this.dead) renderer.drawMesh(blobShadow(), translationXZ(this.x, this.z));
+    const lie = this.lying ?? 0;
+    if (!this.dead && lie < 0.5) renderer.drawMesh(blobShadow(), translationXZ(this.x, this.z));
     this.character.pose({
-      walk: this.dead ? 0 : this.walk, run: this.run, phase: this.phase, time: this.time,
+      walk: this.dead ? 0 : this.walk * (1 - lie), run: this.run, phase: this.phase, time: this.time,
       headYaw: this.headYaw, headPitch: this.headPitch, seed: this.seed,
       flinch: this.flinch, attack: this.attack, weapon: this.weapon.pose, block: this.blockAmt,
       aim: this.control.aimAmt, draw: this.control.charge, fire: this.control.heat,
-      aimPitch: this.aimPitch, side: this.control.side, fall: this.fall,
+      aimPitch: this.aimPitch, side: this.control.side, fall: Math.max(this.fall, lie),
     });
-    this.character.draw(renderer, this.x, this.z, this.heading, groundY(this.x, this.z) - this.sink);
+    this.character.draw(renderer, this.x, this.z, this.heading, groundY(this.x, this.z) - this.sink + lie * (this.liftY ?? 0));
     this.nock = this.weapon.strung ? drawBowString(renderer, this.character, this.control, eye) : null;
     this.muzzle = this.weapon.beam ? transformPoint(this.character.joint.held.world, GLOVE_TIP) : null;
   }

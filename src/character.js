@@ -303,6 +303,7 @@ export function characterTexture(look) {
   paint(R.cloakSide, (x, y, w, h) => cloak(x, y, h, 14));
 
   if (peasant) paintPeasant(look, paint, grime, skinAt);
+  if (look.undead) paintUndead(look, paint, grime);
 
   if (look.pack) {
     // Leather pack: a flap with a stitched edge and a brass clasp.
@@ -321,6 +322,60 @@ export function characterTexture(look) {
   }
 
   return tex;
+}
+
+// The risen dead, painted over everything else. A skeleton: a skull, ribs
+// in the dark of the chest, bare bones for limbs (rags and rusty bits of
+// its old gear left where they were). A ghoul: grey flesh, sunken face,
+// eyes that shine yellow.
+function paintUndead(look, paint, grime) {
+  const BONE = [196, 188, 160], DARK = [24, 20, 18];
+  const bone = (x, y) => mul(BONE, 0.72 + hash(x, y, look.seed + 40) * 0.22 + (fbm(x / 16, y / 16, 2, look.seed) - 0.5) * 0.3);
+  if (look.undead === 'ghoul') {
+    paint(R.face, (x, y) => {
+      let c = grime(look.skin, x, y, 41);
+      if (y >= 12 && y <= 17 && ((x >= 6 && x <= 12) || (x >= 19 && x <= 25))) c = mul(c, 0.45);
+      if ((y === 14 || y === 15) && (x === 9 || x === 10 || x === 21 || x === 22)) c = [255, 220, 70];
+      if (y >= 23 && y <= 26 && x >= 10 && x <= 21) c = y === 23 || y === 26 ? [150, 140, 90] : DARK;
+      return c;
+    });
+    return;
+  }
+  paint(R.face, (x, y) => {
+    let c = bone(x, y);
+    if (x <= 2 || x >= 29) c = mul(c, 0.75);
+    // Eye sockets, nose hole, teeth.
+    const eye = (cx) => (x - cx) ** 2 + ((y - 14) * 1.2) ** 2 < 11;
+    if (eye(9) || eye(22)) c = DARK;
+    if (look.glow && (y === 14 || y === 15) && (x === 9 || x === 22)) c = look.glow;
+    if (y >= 18 && y <= 21 && x >= 15 && x <= 16 + (y - 18 > 1 ? 1 : 0)) c = DARK;
+    if (y >= 24 && y <= 27 && x >= 9 && x <= 22) c = x % 2 ? mul(BONE, 0.95) : mul(BONE, 0.5);
+    if (y === 25 || y === 26) c = y === 25 ? mul(c, 0.8) : c;
+    if (y >= 29) c = mul(c, 0.6);
+    return c;
+  });
+  paint(R.headSide, (x, y) => mul(bone(x, y), x > 20 ? 0.85 : 1));
+  paint(R.headBack, (x, y) => mul(bone(x, y), 0.9));
+  paint(R.hairTop, (x, y) => bone(x, y));
+  paint(R.hair, (x, y) => bone(x, y));
+  paint(R.skin, (x, y) => bone(x, y));
+  // Ribs: curved bars down the chest with dark between, a spine at the back.
+  const ribs = (spine) => (x, y, w) => {
+    if (y >= 34) return y >= 40 ? mul(bone(x, y), 0.8) : grime([70, 56, 42], x, y, 42);
+    const mid = Math.abs(x - w / 2);
+    if (spine ? mid < 2 : mid < 1.5) return bone(x, y);
+    const curve = (y + Math.floor(mid * mid / 40)) % 6;
+    return curve < 3 ? mul(bone(x, y), 0.9 - curve * 0.05) : DARK;
+  };
+  paint(R.torsoFront, ribs(false));
+  paint(R.torsoBack, ribs(true));
+  paint(R.torsoSide, (x, y) => (y % 6 < 3 && y < 34 ? bone(x, y) : DARK));
+  // Limbs: a bone down the middle of each face, dark round it.
+  const limb = (x, y, w) => (Math.abs(x - w / 2) < w * 0.28 || y % 13 === 0 ? bone(x, y) : DARK);
+  for (const r of [R.sleeve, R.fore, R.thigh, R.shin, R.hand]) paint(r, limb);
+  paint(R.boot, (x, y) => (x % 4 === 0 ? DARK : bone(x, y)));
+  paint(R.pelvisFront, (x, y, w) => (Math.abs(x - w / 2) < 10 && y < 9 ? bone(x, y) : y > 11 ? DARK : grime([60, 50, 40], x, y, 43)));
+  paint(R.pelvisSide, (x, y) => (y < 7 ? bone(x, y) : DARK));
 }
 
 // Plain peasant clothes, over the top of the regions painted above: a
@@ -453,9 +508,13 @@ function bodyPlan(look) {
     ];
   return [
     { name: 'hips', parent: null, at: [0, 0.92, 0], boxes: [
-      // Tabard skirt over the top of the thighs.
-      [{ w: 0.35, d: 0.23, wt: 0.33, dt: 0.21, y0: -0.2, y1: 0.04 },
-        { front: R.pelvisFront, back: R.pelvisFront, left: R.pelvisSide, right: mirror(R.pelvisSide), top: R.mail, bottom: R.leather }],
+      // Tabard skirt over the top of the thighs (a long dress or robe
+      // instead, down to the ankles, flaring out).
+      look.dress
+        ? [{ w: 0.46, d: 0.36, wt: 0.33, dt: 0.21, y0: -0.78, y1: 0.04 },
+          { front: R.pelvisFront, back: R.pelvisFront, left: R.pelvisSide, right: mirror(R.pelvisSide), top: R.mail, bottom: R.leather }]
+        : [{ w: 0.35, d: 0.23, wt: 0.33, dt: 0.21, y0: -0.2, y1: 0.04 },
+          { front: R.pelvisFront, back: R.pelvisFront, left: R.pelvisSide, right: mirror(R.pelvisSide), top: R.mail, bottom: R.leather }],
     ] },
     { name: 'torso', parent: 'hips', at: [0, 0.04, 0], boxes: [
       [{ w: 0.31, d: 0.2, wt: 0.42, dt: 0.23, y0: 0, y1: 0.5 },

@@ -67,7 +67,7 @@ export class Hud {
 
   npcBar(renderer, npc) {
     const v = renderer.view, p = renderer.proj;
-    const top = groundY(npc.x, npc.z) + 1.98 * npc.character.scale;
+    const top = groundY(npc.x, npc.z) + (npc.character.hitH ? npc.character.hitH + 0.15 : 1.98 * npc.character.scale);
     // World -> clip space.
     const vx = v[0] * npc.x + v[4] * top + v[8] * npc.z + v[12];
     const vy = v[1] * npc.x + v[5] * top + v[9] * npc.z + v[13];

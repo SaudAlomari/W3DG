@@ -69,7 +69,7 @@ function textures() {
     leaves: T.leavesTexture(), pine: T.pineTexture(), reed: T.reedTexture(),
     road: T.roadTexture(), cobble: T.cobbleTexture(), thatch: T.thatchTexture(), timber: T.timberTexture(),
     dark: T.darkTexture(), iron: T.ironTexture(), brick: brickTexture(64), stone: brickTexture(64, 5),
-    wood: woodTexture(64), crate: crateTexture(64), slate: roofTexture(64), plaster: plasterTexture(64),
+    wood: woodTexture(64), log: T.logTexture(), crate: crateTexture(64), slate: roofTexture(64), plaster: plasterTexture(64),
   };
   return TEX;
 }
@@ -148,9 +148,15 @@ export class World {
     // its well, looking across the square.
     const home = this.map.nearest(0, 0, ['village']) ?? this.map.nearest(0, 0) ?? { x: 0, z: 0, streets: [0] };
     this.home = home;
-    const a = (home.streets?.[0] ?? 0) + 0.35;
-    const sx = home.x + Math.cos(a) * 5, sz = home.z + Math.sin(a) * 5;
-    this.spawn = { x: sx, z: sz, yaw: Math.atan2(-(home.x - sx), -(home.z - sz)) };
+    this.spawn = this.spawnAt(home);
+  }
+
+  // Where someone starts (or wakes up) in a town: by its well, looking
+  // across the square. `turn` picks which side.
+  spawnAt(place, turn = 0.35) {
+    const a = (place.streets?.[0] ?? 0) + turn;
+    const sx = place.x + Math.cos(a) * 5, sz = place.z + Math.sin(a) * 5;
+    return { x: sx, z: sz, yaw: Math.atan2(-(place.x - sx), -(place.z - sz)), place: place.id };
   }
 
   // How much of each biome is at (x, z), 0..1 each.
@@ -287,7 +293,7 @@ export class World {
   // A place's pieces, laid out the first time they're needed.
   layout(place) {
     let l = this.layouts.get(place.id);
-    if (!l) this.layouts.set(place.id, l = layoutPlace(place, this.map));
+    if (!l) this.layouts.set(place.id, l = layoutPlace(place, this.map, (x, z) => this.landHeight(x, z)));
     return l;
   }
 
@@ -346,7 +352,7 @@ export class World {
       // What grows here, if anything. Not in towns or on roads, not on
       // cliffs, and only reeds stand in the water.
       if (steep) continue;
-      if (site && site.d < site.place.r + 6) continue;
+      if (site && site.d < (site.place.clear ?? site.place.r + 6)) continue;
       const road = m.roadAt(x + CELL / 2, z + CELL / 2);
       if (road && road.d < road.w / 2 + 2.5) continue;
       const gx = Math.round(x / CELL), gz = Math.round(z / CELL);

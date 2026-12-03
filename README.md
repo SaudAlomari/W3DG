@@ -67,11 +67,13 @@ In game, **P** (or gamepad **Select**) opens the pause menu: Resume, Invite user
 (owner), Players, Settings, Save game, Quit to worlds. The game also saves
 on its own every 20 seconds and when the tab is hidden or closed. A save
 holds where you stand and look, your view, the weapon in hand and your
-health, stamina and mana. The NPCs aren't saved yet.
+health, stamina and mana, what's in your bag, the map you've explored and
+the inn you last slept at. What players change in the world itself (who's
+dead, curses lifted, hoards emptied) is saved once for the whole world
+(see *Saving the world* below).
 
 **Tab** (gamepad **Start**, or the ☰ touch button beside ❚❚) opens the game
-menu: tabs along the top for CHARACTER, BAG and MAP. Only MAP works so far;
-the other two say *coming later*. Switch tabs with Q / E or the left / right
+menu: tabs along the top for CHARACTER, BAG and MAP. Switch tabs with Q / E or the left / right
 arrows, LT / RT on a gamepad, or by clicking or tapping a tab. Tab, Esc,
 Start, B or the ✕ closes it. On the map, zoom from 1x to 3x with the mouse
 wheel, two fingers, + / -, or R3 on the pad (2x, 3x, back to 1x); zoomed
@@ -140,22 +142,101 @@ worked out (`src/worldmap.js`):
   the more land drains into them, always shallow enough to wade. Where
   a river has nowhere lower to go, there's a lake.
 - **Places**, each with a name: 2 or 3 walled **cities**, 12 **villages**,
-  8 **ruins**, 6 **dungeons** (sealed for now) and 4 **stone circles**.
+  8 **ruins**, 6 **dungeons** and 4 **stone circles**.
 - **Roads** join the cities and villages along the easiest ground, with
   wooden **bridges** where they cross a river.
 
 The land is then made in 16 m chunks round you as you go: roads levelled
 and laid in dirt, river channels cut and filled, and level ground for each
-place with its buildings on it (`src/village.js`): cottages, longhouses,
-barns, a smithy, a chapel and a tavern round each village square with its
-well, and in cities tall townhouses, market stalls, cobbles and a stone
-wall with gate towers. You can walk into the buildings. There are no
-people yet.
+place with its buildings on it (`src/village.js`).
 
-Everyone starts by the well in the village nearest the middle of the
-world. **M** opens the game menu on the map for now (and the HUD says which region you're
-in and the nearest place) while the world is being built; later you'll
-have to find your way.
+### Towns
+
+Each town is built to suit its land and its trade. Meadow towns are timber
+and plaster under thatch, forest towns log-built, highland towns stone
+under slate, marsh towns weathered wood. A town lives by farming (fields
+round it, barns, a mill and granary), fishing, mining, logging or trade
+(stalls, a hall), and that decides some of what's in it. Hamlets are a
+few cottages; big villages get a palisade and a watchtower; cities have
+a wall and gates, a keep with a lord, barracks, a cathedral, townhouses
+and a market. Every town has a tavern, a well and **signposts** at its
+roads naming where each goes. You can walk into the buildings.
+
+### People
+
+Everyone in a town is worked out from the seed (`src/people.js`): a name
+and family, age (children, adults, elders), sex, wealth, a job (farmer,
+smith, innkeeper, priest, guard, merchant, lord...), a home and a bed, a
+workplace, a good or bad heart, and what they wear. Through the day they
+follow a routine (`src/life.js`): up at dawn, to work, to the square or the
+tavern, home to bed; guards walk their rounds and some keep the night
+watch; rain sends folk indoors. Only the people near a player are walking
+about at any time (`src/society.js`), so a town costs nothing until you're
+in it. The temper rules still hold: children and most townsfolk are weak
+and run when hit, fighters (guards, smiths, hunters) are defensive.
+Hurting townsfolk is a crime: the town's guards come for you, and know
+you on sight for a game day (and nobody will talk to you). The dead stay
+dead for 3 game days, then someone new moves in. Some ruins have a band of
+**outlaws** camped in them (red headbands, hostile).
+
+**E** (gamepad **A**, or the touch **USE** button) talks to whoever's in
+front of you: who they are, the way to a place (a bad sort might send you
+the wrong way), news and rumours, whether they've seen any travellers (the
+other players), and with traders, smiths, innkeepers and priests, **TRADE**
+(buy and sell) and, at the inn, **A BED FOR THE NIGHT** (heals you, and you
+wake there after dying). E also reads a signpost.
+
+### Finding your way
+
+You start in a village picked at random, knowing nothing else. The map
+(**M**) is blank parchment except where you've walked (`src/knowledge.js`).
+Places you've seen show with their names; places you've only heard of
+(from a signpost, someone's directions, a rumour) blink with a "?". A
+trader sells **maps** of a region, which fill in all its land and places.
+Friends start in different villages and have to ask round to find each
+other.
+
+### Bag
+
+The BAG tab holds your coins (15 to start) and things: bread, stew and ale,
+healing draughts, mana tonics, holy water, torches, maps, and what you take
+off the things you kill (pelts, silk, bone charms, rings, void shards...),
+which traders buy. Use things from there.
+
+### Dangers and secrets
+
+Each land has its own monsters (`src/monsters.js`), which turn up away
+from towns, more at night: **wolves** in packs on the heath and in the
+woods (on open meadow only at night), **giant spiders** in the forest at
+night, **ghouls** in the marsh. They come looking for you.
+
+- **Dungeons**: E at the iron door goes down into its halls (`src/pocket.js`),
+  different in each: a maze of stone rooms, torches here and there,
+  pillared halls, tombs, the dead and spiders waiting, and in the hall
+  furthest from the stairs, the dead lord and his hoard. A hoard can be
+  emptied once, for everyone.
+- **Cursed ruins**: the air goes red, it saps you while you stay, and at
+  night skeletons rise there. Holy water (from a priest), used there from
+  the bag, lifts the curse for good.
+- **Rifts**: on some nights a violet tear hangs in a ring of standing
+  stones, watchers drift out of it breathing fire, and stepping through
+  it takes you to another ring somewhere else.
+- **Sky islands**: rarely, land floats in the sky. A stone on the ground
+  below glows at night; touch it and you're up there.
+- **The sky**: alone at night in open country, far from towns, now and
+  then a light comes down. You wake up miles away with something strange
+  in your bag.
+
+Townsfolk's rumours (ANY NEWS?) are how you hear of all of it.
+
+### Saving the world
+
+The land, its towns and people all come from the seed, so a world's save
+only holds what players changed (`src/changes.js`): who's been killed and
+when, which curses were lifted, which hoards emptied. Whoever is running
+the world keeps it, passes it to everyone who joins, and saves it to the
+server (`wchanges/<world id>` in R2, beside the world) every 30 s or so
+when something changed; guests send their changes to them.
 
 ## Controls (test scene)
 
@@ -177,7 +258,8 @@ Click the game screen to capture the mouse; press Esc to let it go.
 | 4              | Toggle ordered dither + 15-bit colour              |
 | P              | Pause menu (resume, invite, players, save, quit to worlds) |
 | Tab            | Game menu (character, bag, map); Q / E switch tabs |
-| M              | Game menu on the map tab (for now)                 |
+| M              | Game menu on the map tab                           |
+| E              | Talk, read a signpost, open, go in (whatever's in front of you) |
 
 The **Full screen** button under the game fills the screen with it, kept at
 4:3 with black bars. Esc or the ✕ in the corner leaves. On iPhone, where
@@ -201,6 +283,7 @@ page opens so the browser shows the pad to the game.
 | D-pad left/right | Previous / next weapon                         |
 | Start            | Game menu (LT / RT switch tabs, B closes)      |
 | Select (Back)    | Pause menu                                     |
+| A                | Talk, read, open, go in (what the prompt says); in a conversation, choose |
 
 ## Weapons
 
@@ -282,5 +365,9 @@ start a fight between NPCs.
 - `src/collide.js`: ground-plane collision shared by the player and NPCs
 - `src/character.js`: humanoid characters built from code (bone hierarchy, painted texture atlas, idle, walk and run animation)
 - `src/npc.js`: NPCs: wandering, watching you, their three temperaments, fighting with any weapon, dying and being replaced
+- `src/people.js`, `src/life.js`, `src/society.js`: the people of each town, their days, and bringing them to life round the players
+- `src/talk.js`, `src/items.js`, `src/knowledge.js`: talking and trading, the bag, what you know of the map
+- `src/secrets.js`, `src/monsters.js`, `src/beasts.js`, `src/pocket.js`, `src/wonders.js`: the world's dangers and secrets, monsters and their bodies, dungeons and sky islands, and the strange things out there
+- `src/changes.js`: what players changed in the world (the world's save)
 - `src/worlds.js`: talking to the server about worlds and the characters in them
 - `src/main.js`: game loop, HUD and effect toggles, going into a world (hosting or joining)

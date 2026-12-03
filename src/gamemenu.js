@@ -3,8 +3,8 @@
 // behind it. Unlike the pause menu it never stops the world, even alone:
 // you just stand there while you look.
 //
-// Only MAP works for now; CHARACTER and BAG are there to show where they'll
-// go. Switch tabs with Q / E or the arrow keys, LT / RT on a gamepad, or by
+// CHARACTER shows how you are and what you know; BAG what you carry (use
+// things from it); MAP the land you've explored. Switch tabs with Q / E or the arrow keys, LT / RT on a gamepad, or by
 // clicking / tapping a tab. M opens it straight on MAP. Tab, Esc, Start,
 // B, ✕ (top right) or M on the map closes it.
 //
@@ -16,10 +16,11 @@ import { MAP_BOX } from './mapview.js';
 
 const W = 320, H = 240;
 const BAR_Y = 3, BAR_H = 13;
+const BAG_Y = 40, BAG_LINE = 11;
 
 export const TABS = [
-  { id: 'character', label: 'CHARACTER', ready: false },
-  { id: 'bag', label: 'BAG', ready: false },
+  { id: 'character', label: 'CHARACTER', ready: true },
+  { id: 'bag', label: 'BAG', ready: true },
   { id: 'map', label: 'MAP', ready: true },
 ];
 
@@ -55,7 +56,7 @@ export class GameMenu {
       if (!this.open || document.pointerLockElement) return;
       if (this.dragged) { this.dragged = false; return; }
       const i = this.itemAt(e);
-      if (i < 0) return;
+      if (i < 0) { this.bagClick(...this.point(e)); return; }
       const it = this.items[i];
       if (it.close) this.onClose();
       else this.tab = it.tab;
@@ -125,6 +126,11 @@ export class GameMenu {
     }, { passive: false });
     const lift = (e) => { for (const t of e.changedTouches) this.touches.delete(t.identifier); };
     canvas.addEventListener('touchend', lift);
+    canvas.addEventListener('touchend', (e) => {
+      if (!this.open || this.tabId !== 'bag') return;
+      const t = e.changedTouches[0];
+      if (this.bagClick(...this.point(t))) e.preventDefault();
+    });
     canvas.addEventListener('touchcancel', lift);
   }
 
@@ -168,7 +174,31 @@ export class GameMenu {
     return this.items.findIndex((it) => x >= it.x - 1 && x < it.x + it.w + 1 && y >= it.y - 2 && y < it.y + it.h + 2);
   }
 
-  draw(renderer, world, player, dt, { pad = false, touch = false } = {}) {
+  // BAG: pick an item with up / down (W S, the D-pad), use it with E,
+  // Enter or A, or click / tap it (twice: pick, then use).
+  bagMove(d) {
+    const n = this.info?.bag.list().length ?? 0;
+    if (n) this.bagSel = ((this.bagSel ?? 0) + d + n) % n;
+  }
+  bagUse() {
+    const list = this.info?.bag.list() ?? [];
+    const id = list[this.bagSel ?? 0];
+    if (id) this.said = this.info.use(id) ?? `YOU CAN'T USE THAT NOW`;
+    this.saidTime = 3;
+    this.bagSel = Math.min(this.bagSel ?? 0, Math.max(0, this.info.bag.list().length - 1));
+  }
+  bagClick(x, y) {
+    if (this.tabId !== 'bag' || !this.info) return false;
+    const i = Math.floor((y - BAG_Y) / BAG_LINE);
+    const n = this.info.bag.list().length;
+    if (x < 20 || x > W - 20 || i < 0 || i >= n) return false;
+    if (this.bagSel === i) this.bagUse(); else this.bagSel = i;
+    return true;
+  }
+
+  // `info`: { bag, map, name, home, knowledge, use(id) } for the CHARACTER and BAG tabs.
+  draw(renderer, world, player, dt, { pad = false, touch = false, info = null } = {}) {
+    this.info = info;
     if (!this.open) return;
     const c = renderer.color;
     // Darken the game behind it.
@@ -207,11 +237,50 @@ export class GameMenu {
 
     const t = TABS[this.tab];
     if (t.id === 'map') {
-      this.mapView.draw(renderer, world, player, dt);
-    } else {
-      text(renderer, t.label, W / 2, 100, 2, C.head, { align: 'center' });
-      text(renderer, 'COMING LATER', W / 2, 124, 1, C.dim, { align: 'center' });
+      this.mapView.draw(renderer, world, player, dt, info?.knowledge);
+    } else if (t.id === 'bag' && info) {
+      this.drawBag(renderer, info, pad, touch, dt);
+    } else if (t.id === 'character' && info) {
+      this.drawCharacter(renderer, world, player, info);
     }
+  }
+
+  drawBag(renderer, info, pad, touch, dt) {
+    const bag = info.bag, list = bag.list();
+    text(renderer, `${bag.coins} COINS`, W / 2, 24, 1, C.head, { align: 'center' });
+    if (!list.length) text(renderer, 'NOTHING ELSE IN YOUR BAG', W / 2, 60, 1, C.dim, { align: 'center' });
+    this.bagSel = Math.min(this.bagSel ?? 0, Math.max(0, list.length - 1));
+    list.slice(0, 14).forEach((id, i) => {
+      const y = BAG_Y + i * BAG_LINE, sel = i === this.bagSel;
+      if (sel) rect(renderer, 20, y - 2, W - 40, BAG_LINE, C.selFill, C.selEdge);
+      text(renderer, info.name(id), 26, y, 1, sel ? C.hi : C.text);
+      text(renderer, `X${bag.count(id)}`, W - 26, y, 1, sel ? C.hi : C.dim, { align: 'right' });
+    });
+    const id = list[this.bagSel];
+    if (id) text(renderer, info.about(id), W / 2, 196, 1, C.text, { align: 'center' });
+    text(renderer, `${pad ? 'A' : touch ? 'TAP AGAIN' : 'ENTER'} TO USE`, W / 2, 208, 1, C.dim, { align: 'center' });
+    if (this.said && (this.saidTime -= dt) > 0) text(renderer, this.said, W / 2, 222, 1, C.hi, { align: 'center' });
+  }
+
+  drawCharacter(renderer, world, player, info) {
+    const s = player.stats, k = info.knowledge;
+    let seen = 0, heard = 0;
+    for (const how of k.places.values()) if (how === 2) seen++; else heard++;
+    const rows = [
+      ['NAME', info.charName],
+      ['HEALTH', `${Math.ceil(s.health)} / ${s.max.health}`],
+      ['STAMINA', `${Math.round(s.stamina)} / ${s.max.stamina}`],
+      ['MANA', `${Math.round(s.mana)} / ${s.max.mana}`],
+      ['COINS', `${info.bag.coins}`],
+      ['WAKES UP AT', info.home],
+      ['PLACES FOUND', `${seen}`],
+      ['PLACES HEARD OF', `${heard}`],
+      ['WEAPON', player.weapon.name.toUpperCase()],
+    ];
+    rows.forEach(([a, b], i) => {
+      text(renderer, a, 60, 34 + i * 16, 1, C.dim);
+      text(renderer, b ?? '', 160, 34 + i * 16, 1, C.text);
+    });
   }
 }
 

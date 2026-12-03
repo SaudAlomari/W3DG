@@ -13,14 +13,14 @@
 //   fl, fa, sk, g  flinch, fall (dead), sink into the ground, gone
 
 import { groundY } from './terrain.js';
-import { WEAPONS } from './weapons.js';
+import { WEAPONS, MONSTER_WEAPONS } from './weapons.js';
 import { blobShadow, translationXZ } from './npc.js';
 import { drawBowString } from './bow.js';
 import { text, rgb } from './font.js';
 
 const r3 = (v) => Math.round((v ?? 0) * 1000) / 1000;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
-const BY_ID = Object.fromEntries(WEAPONS.map((w) => [w.id, w]));
+const BY_ID = Object.fromEntries([...WEAPONS, ...MONSTER_WEAPONS].map((w) => [w.id, w]));
 
 // The pose of the local player.
 export function playerPose(p) {
@@ -40,7 +40,7 @@ export function npcPose(n) {
     x: r3(n.x), z: r3(n.z), h: r3(n.heading), w: r3(n.dead ? 0 : n.walk), r: r3(n.run), p: r3(n.phase), t: r3(n.time),
     hy: r3(n.headYaw), hp: r3(n.headPitch), a: r3(n.attack), wp: n.weapon.id, b: r3(n.blockAmt),
     ai: r3(c.aimAmt), d: r3(c.charge), f: r3(c.heat), ap: r3(n.aimPitch), s: c.side ?? 0, l: !!c.loaded,
-    fl: r3(n.flinch), fa: r3(n.fall), sk: r3(n.sink), g: !!n.gone,
+    fl: r3(n.flinch), fa: r3(Math.max(n.fall, n.lying ?? 0)), sk: r3(n.sink - (n.lying ?? 0) * (n.liftY ?? 0)), g: !!n.gone,
     hl: r3(n.stats.health / n.stats.max.health), dead: !!n.dead,
   };
 }
