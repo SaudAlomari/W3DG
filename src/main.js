@@ -9,6 +9,7 @@
 // moved and pressed their buttons, this turns swings into hits, shots into
 // arrows and fire into flames, for the player and the NPCs alike.
 
+import './cursor.js'; // hides the pointer while a gamepad is used
 import { Renderer } from './renderer.js';
 import { perspective, lookAt, identity } from './math.js';
 import { World, setWorld, groundY, seedFromId, WORLD_HALF } from './terrain.js';
