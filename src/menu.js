@@ -42,7 +42,7 @@
 
 import { seedFromId } from './terrain.js';
 import { text, textWidth, rgb } from './font.js';
-import { Keyboard, KEYBOARD_CHARS, KEYBOARD_TOP, navKey, padKey } from './keyboard.js';
+import { Keyboard, KEYBOARD_CHARS, KEYBOARD_TOP } from './keyboard.js';
 import { OPTIONS, defaultAppearance, randomAppearance, optionName } from './appearance.js';
 import { settings, set as setSetting, DEFAULTS, MARGIN_MAX, MARGIN_STEP } from './settings.js';
 import * as auth from './account.js';
@@ -151,15 +151,10 @@ export class Menu {
     canvas.addEventListener('click', (e) => {
       if (!this.active || document.pointerLockElement) return;
       // The keyboard first: a key, or (anywhere else) closing it.
-      // The pad's A just did this (a TV browser clicks at its pointer too).
-      if (performance.now() - (this.padPressTime ?? -1e9) < 400) return;
       const [x, y] = this.framePoint(e);
       if (this.kb.click(x, y)) return;
-      const i = this.itemAt(e);
-      // Up, and clicked on nothing: the key picked (a TV browser's pointer
-      // parked somewhere while the remote picks keys).
-      if (this.kb.open && (i < 0 || this.items[i].disabled)) { this.kb.press(); return; }
       this.kb.hide();
+      const i = this.itemAt(e);
       if (i < 0) return;
       this.focus = i;
       const it = this.items[i];
@@ -400,7 +395,7 @@ export class Menu {
   }
 
   openKeyboard(f) {
-    this.kb.show(this.target(f), !!this.keyNav);
+    this.kb.show(this.target(f));
     const i = this.items.findIndex((it) => it.field === f);
     if (i >= 0) this.focus = i;
   }
@@ -769,23 +764,15 @@ export class Menu {
       return;
     }
     let handled = true;
-    const k = e.code, nav = navKey(e);
+    const k = e.code;
     const form = !!this.formField();
-    if (['up', 'down', 'left', 'right'].includes(nav)) this.keyNav = true;
-    else if (e.key.length === 1) this.keyNav = false;
-    const box = this.items[this.focus]?.field;
-    const pk = padKey(e);
-    if (pk) { this.button(pk); e.preventDefault(); e.stopImmediatePropagation(); return; }
-    // Arrowed onto a box (a TV remote) and Enter: up comes the keyboard.
-    if (nav === 'enter' && box && this.keyNav) this.openKeyboard(box);
-    else if (nav === 'back' && e.key !== 'Escape' && e.key !== 'Esc') this.back();
-    else if (this.typing && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) this.typeChar(e.key);
+    if (this.typing && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) this.typeChar(e.key);
     else if (k === 'Tab' && (this.page === 'login' || this.page === 'register')) this.move(0, e.shiftKey ? -1 : 1);
-    else if (nav === 'up' || (!this.typing && k === 'KeyW')) this.move(0, -1);
-    else if (nav === 'down' || (!this.typing && k === 'KeyS')) this.move(0, 1);
-    else if (nav === 'left' || (!this.typing && k === 'KeyA')) this.move(-1, 0);
-    else if (nav === 'right' || (!this.typing && k === 'KeyD')) this.move(1, 0);
-    else if (nav === 'enter') { if (this.typing) this.submit(); else this.activate(); }
+    else if (k === 'ArrowUp' || (!this.typing && k === 'KeyW')) this.move(0, -1);
+    else if (k === 'ArrowDown' || (!this.typing && k === 'KeyS')) this.move(0, 1);
+    else if (k === 'ArrowLeft' || (!this.typing && k === 'KeyA')) this.move(-1, 0);
+    else if (k === 'ArrowRight' || (!this.typing && k === 'KeyD')) this.move(1, 0);
+    else if (k === 'Enter' || k === 'NumpadEnter') { if (this.typing) this.submit(); else this.activate(); }
     else if (form && k === 'Backspace') this.erase();
     else if (k === 'Backspace' && (this.page === 'login' || this.page === 'register')) this.back();
     else if (k === 'Space' && !this.typing) this.activate();
@@ -857,9 +844,16 @@ export class Menu {
     this.kb.update(dt);
     const kb = this.kb.open;
     if (kb) this.kb.pad(pressed, (i) => now.has(i), dt);
-    else {
-      const name = ['A', 'B', 'X', 'SELECT', 'START'].find((n) => pressed(PAD[n]));
-      if (name) this.button(name);
+    else if (pressed(PAD.A)) this.activate();
+    else if (pressed(PAD.B)) this.back();
+    else if (pressed(PAD.X) && this.typing) this.erase();
+    // Select opened the pause menu, so it closes it too (Start is the game
+    // menu's button, and does nothing here).
+    else if (pressed(PAD.SELECT) && this.page === 'pause') this.hooks.resume();
+    else if (pressed(PAD.START) && this.page !== 'pause') {
+      if (this.page === 'login' || this.page === 'register') this.submitAuth();
+      else if (this.typing) this.submit();
+      else this.activate();
     }
     // Directions repeat while held.
     const dirs = [[PAD.UP, 0, -1], [PAD.DOWN, 0, 1], [PAD.LEFT, -1, 0], [PAD.RIGHT, 1, 0]];
@@ -872,22 +866,6 @@ export class Menu {
     } else if ((this.repeat.t -= dt) <= 0) {
       this.repeat.t = REPEAT_RATE;
       move(held[1], held[2]);
-    }
-  }
-
-  // A gamepad button by name, the keyboard down (Gamepad API, or a key
-  // event a TV's browser made from the pad).
-  button(name) {
-    if (name === 'A') { this.padPressTime = performance.now(); this.activate(); }
-    else if (name === 'B') this.back();
-    else if (name === 'X' && this.typing) this.erase();
-    // Select opened the pause menu, so it closes it too (Start is the game
-    // menu's button, and does nothing here).
-    else if (name === 'SELECT' && this.page === 'pause') this.hooks.resume();
-    else if (name === 'START' && this.page !== 'pause') {
-      if (this.page === 'login' || this.page === 'register') this.submitAuth();
-      else if (this.typing) this.submit();
-      else this.activate();
     }
   }
 

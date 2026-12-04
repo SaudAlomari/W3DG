@@ -1,8 +1,5 @@
 // Hide the mouse pointer while a gamepad is being used; it comes back when
-// the mouse really moves. (A TV browser's own pointer, such as Android TV's
-// blue dot, is drawn by the browser itself: a page can't hide that one.)
-
-import { padKey } from './keyboard.js';
+// the mouse really moves.
 
 const root = document.documentElement;
 const style = document.createElement('style');
@@ -26,7 +23,6 @@ function poll() {
 }
 requestAnimationFrame(poll);
 
-window.addEventListener('keydown', (e) => { if (padKey(e)) padUsed(); }, true);
 let mx = null, my = null;
 window.addEventListener('mousemove', (e) => {
   // A real move (a few pixels), not one while the pad is in use.
