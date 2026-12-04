@@ -29,7 +29,7 @@ import { Puppet, playerPose, npcPose } from './puppet.js';
 import { Character } from './character.js';
 import { lookFor, cleanAppearance, sameAppearance } from './appearance.js';
 import { blobShadow, translationXZ } from './npc.js';
-import { getWorld, saveCharacter, saveOnExit, getChanges, saveChanges } from './worlds.js';
+import { getWorld, saveCharacter, saveOnExit, saveChangesOnExit, getChanges, saveChanges } from './worlds.js';
 import './fullscreen.js';
 import { Touch } from './touch.js';
 import { MapView } from './mapview.js';
@@ -93,6 +93,7 @@ let rumours = [];
 // What players changed in the world (changes.js): kept by whoever runs it.
 let changes = new Changes();
 let changesSent = -1, changesSaved = 0;
+let clockSaved = 0;          // the world's clock when its changes were last saved
 society.changes = changes;
 let monsters = null;     // who turns up in the wild (monsters.js; whoever runs the world)
 // Down a dungeon or up on a sky island (pocket.js): `land` is what you walk
@@ -379,7 +380,11 @@ setInterval(() => {
 // from where we last saw them.
 function runWorld() {
   const { world, char } = current;
-  if (mode === 'game') say('THE HOST LEFT: YOU ARE RUNNING THE WORLD NOW');
+  const takeover = mode === 'game';
+  // Already in (taking over from a host who left, or back after a dropped
+  // connection): the clock we had carries on.
+  const carried = takeover && (sky.synced || changes.loaded) ? sky.now : null;
+  if (takeover) say('THE HOST LEFT: YOU ARE RUNNING THE WORLD NOW');
   npcPuppets.clear();
   others.clear();
   remotes.clear();
@@ -401,7 +406,8 @@ function runWorld() {
     command: (m) => remoteCommand(m),
   });
   getChanges(world.id).then((r) => {
-    if (r.error || !current || current.world.id !== world.id) return;
+    if (!current || current.world.id !== world.id) return;
+    if (r.error) { inGame(); return; } // (nothing of the world's is saved till it loads)
     const mine = changes.save();
     changes.load(r.changes);
     // Anything that happened before it arrived counts too.
@@ -412,13 +418,27 @@ function runWorld() {
     const pitched = mine.t[me()];
     const tentMoved = !!pitched || tentTouched;
     if (pitched) changes.tents[me()] = pitched; else if (tentTouched) delete changes.tents[me()];
-    // The world's clock: as far on as everyone has slept it.
-    sky.shift = changes.shift;
+    // The world's clock: where it was left (it only runs while someone
+    // plays). Saves from before kept a shift over real time instead; a world
+    // never saved starts on the morning of day 1.
+    let t = changes.clock;
+    if (t === null) t = r.changes ? Date.now() / 1000 + changes.oldShift + (sky.seed % DAY) : START_CLOCK;
+    if (carried !== null) t = Math.max(t, carried);
+    sky.setClock(t);
+    if (carried === null) sky.fresh = true;
+    changes.setClock(t);
+    clockSaved = t;
+    changes.loaded = true;
     changes.dirty = mine.c.length + mine.l.length + Object.keys(mine.d).length > 0 || tentMoved;
+    inGame();
   });
   enterStatus = '';
-  inGame();
+  // Fresh in: in once the world's clock (and changes) are here.
+  if (takeover) inGame(); else enterStatus = 'LOADING THE WORLD';
 }
+
+// A world's clock when it's first played: day 1, 08:00.
+const START_CLOCK = DAY + DAY * 8 / 24;
 
 function joinWorld(hostName) {
   const { world, char } = current;
@@ -573,6 +593,7 @@ function enterLand(world) {
   knowledge = new Knowledge(scene.map);
   player.spawn = scene.spawn;
   sky.setSeed(seed);
+  sky.synced = false;
 }
 
 // Inside the world's edge (mountains rise there, and this is the wall).
@@ -658,9 +679,14 @@ async function saveGame(onExit = false) {
   char.state = snapshot();
   char.playTime = (char.playTime ?? 0) + sinceSave;
   sinceSave = 0;
-  if (onExit) { saveOnExit(world.id, char.state, char.playTime); return true; }
-  saveWorldChanges();
+  if (onExit) {
+    saveOnExit(world.id, char.state, char.playTime);
+    if (!isGuest() && changes.loaded) { changes.setClock(sky.now); saveChangesOnExit(world.id, changes.save()); }
+    return true;
+  }
+  const saving = saveWorldChanges();
   const r = await saveCharacter(world.id, char.state, char.playTime);
+  await saving;
   if (r.status === 404 && current) {
     current = null;
     failed('YOU ARE NOT IN THIS WORLD ANY MORE');
@@ -751,8 +777,9 @@ function changeWeather() {
 }
 function skipTime() {
   if (isGuest()) { say('ONLY THE HOST CAN CHANGE THE TIME'); return; }
-  sky.shift += DAY / 12;
-  changes.setShift(sky.shift);
+  sky.setClock(sky.now + DAY / 12);
+  changes.setClock(sky.now);
+  changes.touch();
 }
 
 function cycleView() {
@@ -938,9 +965,10 @@ function sleeping(dt, asGuest) {
   }
   // Whoever runs the world moves the clock on once everyone is asleep.
   if (!asGuest && sleepTime > 2.5 && (!host || host.allAsleep) && sleepers().asleep >= sleepers().all) {
-    sky.shift += sky.untilSunrise() + 3; // (a second of clock is a minute of the day)
-    changes.setShift(sky.shift);
-    sky.tick(0);
+    sky.setClock(sky.now + sky.untilSunrise() + 3); // (a second of clock is a minute of the day)
+    changes.setClock(sky.now);
+    changes.touch();
+    sky.tick(0, false);
   }
 }
 
@@ -1199,13 +1227,17 @@ function changed(c) {
   if (isGuest()) guest.sendChange(c);
 }
 
-// Whoever runs the world saves its changes now and then.
+// Whoever runs the world saves its changes (and its clock) now and then.
+// Not before they've loaded: that would wipe what was saved.
 function saveWorldChanges() {
-  if (!current || isGuest() || !changes.dirty) return;
+  if (!current || isGuest() || !changes.loaded) return null;
+  if (!changes.dirty && Math.abs(sky.now - clockSaved) < 1) return null;
   changes.dirty = false;
   changesSaved = performance.now();
+  changes.setClock(sky.now);
+  clockSaved = sky.now;
   changes.prune(Math.floor(sky.clock() / DAY), 10);
-  saveChanges(current.world.id, changes.save()).then((r) => { if (r.error) changes.dirty = true; });
+  return saveChanges(current.world.id, changes.save()).then((r) => { if (r.error) changes.dirty = true; });
 }
 
 // Something died: if you killed it, what it had is yours.
@@ -1435,14 +1467,15 @@ function frame(now) {
   const cast = castHere();
   const remoteList = remoteBodies();
   let targets = pocket || !asGuest ? bodies : [player];
-  // The sky: ours by the clock, or the host's once it's arrived.
-  if (asGuest && sky.synced) sky.animate(dt); else sky.tick(dt);
+  // The sky: ours by the world's clock (which stops while everyone is
+  // paused), or the host's once it's arrived.
+  if (asGuest && sky.synced) sky.animate(dt); else sky.tick(dt, !paused);
   // The land round us: what to draw, and what we can bump into.
   land.update(player.x, player.z, renderer.fog.far);
   if (!paused) {
     sinceSave += dt;
     if (sinceSave >= AUTOSAVE && player.alive) saveGame();
-    if (changes.dirty && performance.now() - changesSaved > 30000) saveWorldChanges();
+    if ((changes.dirty || Math.abs(sky.now - clockSaved) >= 30) && performance.now() - changesSaved > 30000) saveWorldChanges();
     time += dt;
     for (const p of others.values()) p.update(dt);
     if (asGuest) for (const p of npcPuppets.values()) p.update(dt);

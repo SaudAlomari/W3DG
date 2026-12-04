@@ -34,7 +34,8 @@
 //   chars/<id>/<username>  { name, look, created, played, playTime, state }
 //   uworlds/<username>     { ids: [...] }   the worlds a user owns or is a member of
 //   wchanges/<id>          { d: { personId: day }, c: [placeId], l: ["dungeon:4"],
-//                            t: { username: [x, z, angle] } (tents), s: clock shift (seconds) }
+//                            t: { username: [x, z, angle] } (tents), w: the world's clock (seconds),
+//                            s: clock shift over real time (old saves only) }
 //                          what players changed in the world: the land itself comes
 //                          from the seed, so this is all that needs keeping (see
 //                          src/changes.js)
@@ -61,7 +62,7 @@ const changesKey = (id) => `wchanges/${id}`;
 // The world's changes, checked (the same rules as src/changes.js load()).
 function cleanChanges(o) {
   if (!o || typeof o !== 'object') return null;
-  const out = { d: {}, c: [], l: [], t: {}, s: 0 };
+  const out = { d: {}, c: [], l: [], t: {} };
   if (o.d && typeof o.d === 'object') {
     for (const [k, v] of Object.entries(o.d).slice(0, 600)) if (/^\d{1,7}$/.test(k) && Number.isInteger(v) && v >= 0 && v < 1e7) out.d[k] = v;
   }
@@ -73,8 +74,10 @@ function cleanChanges(o) {
       if (USERNAME.test(u) && Array.isArray(t) && t.length === 3 && t.every((v) => typeof v === 'number' && Number.isFinite(v)) && Math.abs(t[0]) < 2100 && Math.abs(t[1]) < 2100) out.t[u] = t;
     }
   }
-  // Seconds the world's clock was moved on (sleeping through the night).
-  if (Number.isFinite(o.s) && Math.abs(o.s) <= 1e9) out.s = Math.round(o.s);
+  // The world's clock (seconds; it only runs while someone plays).
+  if (Number.isFinite(o.w) && o.w >= 0 && o.w < 1e11) out.w = Math.round(o.w);
+  // Old saves: seconds the clock was moved on over real time.
+  else if (Number.isFinite(o.s) && Math.abs(o.s) <= 1e9) out.s = Math.round(o.s);
   return out;
 }
 

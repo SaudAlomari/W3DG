@@ -60,13 +60,16 @@ export const saveChanges = (id, changes) => call(`/worlds/${id}/changes`, { chan
 // Saving as the page closes: a plain-text beacon the browser sends even
 // after the page is gone (it can't carry a header, so the token rides in
 // the body).
-export function saveOnExit(id, state, playTime) {
-  const body = JSON.stringify({ state, playTime, token: account.token });
+function beacon(path, o) {
+  const body = JSON.stringify({ ...o, token: account.token });
   try {
-    if (navigator.sendBeacon?.(API + `/worlds/${id}/save`, new Blob([body], { type: 'text/plain' }))) return;
+    if (navigator.sendBeacon?.(API + path, new Blob([body], { type: 'text/plain' }))) return;
   } catch { /* fall through */ }
-  fetch(API + `/worlds/${id}/save`, { method: 'POST', body, keepalive: true }).catch(() => {});
+  fetch(API + path, { method: 'POST', body, keepalive: true }).catch(() => {});
 }
+export const saveOnExit = (id, state, playTime) => beacon(`/worlds/${id}/save`, { state, playTime });
+// The world's changes (and its clock), by whoever runs it, as the page closes.
+export const saveChangesOnExit = (id, changes) => beacon(`/worlds/${id}/changes`, { changes });
 
 // "JUST NOW", "5 MIN AGO", "3 HOURS AGO", "2 DAYS AGO".
 export function ago(ms) {
