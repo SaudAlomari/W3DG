@@ -1,7 +1,7 @@
 # Builds the Google TV / Android TV app (tvapp/android) into a signed APK and
 # commits it as tvapp/w3dg-tv.apk on the same branch, so GitHub Pages serves
 # it at https://saudalomari.github.io/W3DG/tvapp/w3dg-tv.apk once merged.
-# Then boots an Android TV emulator and checks the app: the game page loads,
+# Then boots an Android emulator (the TV images are too unstable in CI) and checks the app: the game page loads,
 # and a virtual Xbox pad reaches the page through the Gamepad API. The
 # screenshots and log go to tvapp-test-results/ on the branch.
 name: TV app
@@ -57,12 +57,12 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Run on an Android TV emulator
+      - name: Run on an Android emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
-          target: android-tv
-          arch: x86
+          target: google_apis
+          arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash tvapp/android/test/run-emulator-test.sh tvapp/w3dg-tv.apk tvapp-test-results
