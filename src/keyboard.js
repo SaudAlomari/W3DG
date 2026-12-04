@@ -5,8 +5,10 @@
 //   gamepad    D-pad / left stick: move between keys  A: press the key
 //              B: delete (on an empty box: close)  X: space  Y: shift
 //              LB / RB: letters <-> signs  START: OK
-//   mouse /    click or tap a key; click or tap outside the keyboard to
-//   touch      close it
+//   mouse /    click or tap a key. A click off the keys presses the key
+//   touch      picked (a TV browser's pointer); clicking another box or
+//              button closes the keyboard and does that instead
+//   TV remote  arrows: move between keys  OK: press the key  BACK: close
 //   keyboard   a real keyboard types straight in, but only the characters
 //              that are on this keyboard (and that the box takes). Enter:
 //              OK, Esc: close, Backspace: delete, arrows: move between keys
@@ -83,6 +85,28 @@ const DOUBLE_TAP = 0.35;   // two SHIFTs this close: CAPS
 const SHOW_LAST = 0.9;     // a password's last character shows this long
 const REPEAT_DELAY = 0.4, REPEAT_RATE = 0.07; // holding B deletes on
 
+// Arrows, Enter and Back from a keyboard or a TV remote (whose keys come
+// through under all sorts of names): 'up' 'down' 'left' 'right' 'enter'
+// 'back', or null.
+export function navKey(e) {
+  const k = e.key, c = e.keyCode;
+  if (k === 'ArrowUp' || k === 'Up' || c === 19) return 'up';
+  if (k === 'ArrowDown' || k === 'Down' || c === 20) return 'down';
+  if (k === 'ArrowLeft' || k === 'Left' || c === 21) return 'left';
+  if (k === 'ArrowRight' || k === 'Right' || c === 22) return 'right';
+  if (k === 'Enter' || k === 'Select' || k === 'Accept' || e.code === 'NumpadEnter' || c === 13 || c === 23) return 'enter';
+  if (k === 'Escape' || k === 'GoBack' || k === 'BrowserBack' || k === 'Esc') return 'back';
+  return null;
+}
+
+// A gamepad button that a browser turned into a key press (Android TV
+// browsers do: KEYCODE_BUTTON_A = 96 and so on), by name, or null.
+export function padKey(e) {
+  const m = /^Gamepad(A|B|X|Y|LeftShoulder|RightShoulder|Start|Select)/.exec(e.key ?? '');
+  if (m) return { LeftShoulder: 'LB', RightShoulder: 'RB', Start: 'START', Select: 'SELECT' }[m[1]] ?? m[1];
+  return { 96: 'A', 97: 'B', 99: 'X', 100: 'Y', 102: 'LB', 103: 'RB', 108: 'START', 109: 'SELECT' }[e.keyCode] ?? null;
+}
+
 // Standard gamepad buttons.
 const PAD = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, START: 9 };
 
@@ -103,12 +127,15 @@ export class Keyboard {
 
   // --- Opening and closing ---------------------------------------------------
 
-  show(target) {
+  // keyNav: opened with the arrows and Enter (a TV remote), so Enter
+  // presses keys.
+  show(target, keyNav = this.keyNav ?? false) {
     const was = this.open;
     this.target = target;
     this.open = true;
     this.shift = 0;
     this.lastTyped = -10;
+    this.keyNav = keyNav;
     // A new box starts on the letters.
     if (!was) { this.layer = 0; this.build(); this.focusOn('q'); }
     else if (this.layer) this.setLayer(0);
@@ -270,22 +297,26 @@ export class Keyboard {
   // --- Input -----------------------------------------------------------------
 
   // A real keyboard, while the keyboard is up. True if it was used.
+  // Enter: after moving between keys with the arrows (a TV remote's
+  // D-pad), it presses the key picked; after typing, it's OK.
   onKey(e) {
     if (e.ctrlKey || e.metaKey || e.altKey) return false;
-    const k = e.code;
+    const nav = navKey(e);
     if (e.key.length === 1) {
       // Only what's on the keyboard: anything else is swallowed.
+      this.keyNav = false;
       if (KEYBOARD_CHARS.has(e.key)) {
         if (this.type(e.key)) this.flashChar(e.key);
       }
-    } else if (k === 'Backspace') this.erase();
-    else if (k === 'Enter' || k === 'NumpadEnter') this.ok();
-    else if (k === 'Escape') this.hide();
-    else if (k === 'ArrowUp') this.move(0, -1);
-    else if (k === 'ArrowDown') this.move(0, 1);
-    else if (k === 'ArrowLeft') this.move(-1, 0);
-    else if (k === 'ArrowRight') this.move(1, 0);
-    else if (k === 'Tab') { /* nothing */ } else return false;
+    } else if (padKey(e)) this.button(padKey(e));
+    else if (nav === 'enter') { if (this.keyNav) this.press(); else this.ok(); }
+    else if (nav === 'back') this.hide();
+    else if (e.code === 'Backspace' || e.key === 'Backspace') this.erase();
+    else if (nav) {
+      this.keyNav = true;
+      this.navBy = 'pad';
+      this.move(...{ up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[nav]);
+    } else if (e.key === 'Tab') { /* nothing */ } else return false;
     return true;
   }
 
@@ -301,17 +332,9 @@ export class Keyboard {
   // down, `held(i)` while it's down. (Directions are the menu's: it calls
   // move().)
   pad(pressed, held, dt) {
-    if (pressed(PAD.A)) this.press();
-    else if (pressed(PAD.B)) {
-      if (!this.target?.get()) { this.hide(); return; }
-      this.erase();
-      this.bHeld = 0;
-    } else if (pressed(PAD.X)) { const k = this.key('space'); if (!k.off) this.press(k); }
-    else if (pressed(PAD.Y)) {
-      // SHIFT (from the signs, back to the letters first).
-      if (this.target?.letters === 'any') { this.setLayer(0); this.press(this.key('shift')); }
-    } else if (pressed(PAD.LB) || pressed(PAD.RB)) { const k = this.key('layer'); if (!k.off) { this.flash(k); this.setLayer(1 - this.layer); } }
-    else if (pressed(PAD.START)) this.ok();
+    const name = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'START'].find((n) => pressed(PAD[n]));
+    if (name) this.button(name);
+    if (name === 'B') this.bHeld = 0;
     // Holding B keeps deleting.
     if (held(PAD.B) && this.open) {
       const before = this.bHeld;
@@ -319,6 +342,21 @@ export class Keyboard {
       if (before < REPEAT_DELAY && this.bHeld >= REPEAT_DELAY) this.erase();
       else if (this.bHeld > REPEAT_DELAY && Math.floor((this.bHeld - REPEAT_DELAY) / REPEAT_RATE) > Math.floor((before - REPEAT_DELAY) / REPEAT_RATE)) this.erase();
     } else this.bHeld = 0;
+  }
+
+  // A gamepad button by name (from the Gamepad API, or a key event that a
+  // TV's browser makes from the pad: see padKey).
+  button(name) {
+    this.navBy = 'pad';
+    switch (name) {
+      case 'A': this.padPressTime = performance.now(); this.press(); break;
+      case 'B': if (!this.target?.get()) this.hide(); else this.erase(); break;
+      case 'X': { const k = this.key('space'); if (!k.off) this.press(k); break; }
+      // SHIFT (from the signs, back to the letters first).
+      case 'Y': if (this.target?.letters === 'any') { this.setLayer(0); this.press(this.key('shift')); } break;
+      case 'LB': case 'RB': { const k = this.key('layer'); if (!k.off) { this.flash(k); this.setLayer(1 - this.layer); } break; }
+      case 'START': this.ok(); break;
+    }
   }
 
   // Frame point (x, y): over the keyboard at all?
@@ -334,14 +372,27 @@ export class Keyboard {
 
   hover(x, y) {
     const at = this.keyAt(x, y);
-    if (at && !this.rows[at[0]][at[1]].off) [this.row, this.col] = at;
+    if (!at || this.rows[at[0]][at[1]].off || (at[0] === this.row && at[1] === this.col)) return;
+    [this.row, this.col] = at;
+    this.navBy = 'pointer';
   }
 
   // A click or tap at frame point (x, y). True if the keyboard took it.
   click(x, y) {
+    // Picking keys with the pad / arrows: a click (which some TV browsers
+    // make from the pad's A, wherever their pointer is) presses the key
+    // picked, not what's under the pointer; right after the pad's own A
+    // press, it's the same press twice, so it's dropped.
+    if (this.open && this.navBy === 'pad') {
+      if (performance.now() - (this.padPressTime ?? -1e9) > 400) this.press();
+      return true;
+    }
     if (!this.contains(x, y)) return false;
+    // On a key: that key. Elsewhere on the keyboard: the key picked (a TV
+    // browser's pointer can sit anywhere while its remote picks keys).
     const at = this.keyAt(x, y);
-    if (at && !this.rows[at[0]][at[1]].off) { [this.row, this.col] = at; this.press(); }
+    if (at && !this.rows[at[0]][at[1]].off) [this.row, this.col] = at;
+    this.press();
     return true;
   }
 
