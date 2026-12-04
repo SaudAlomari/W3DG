@@ -8,9 +8,10 @@
 //   looted    "kind:id" -> 1: a hoard or chest emptied (dungeon:4, isle:1).
 //   tents     username -> [x, z, angle]: a player's tent, pitched there
 //             (one each; packed up again, it's gone from here).
-//   shift     seconds the world's clock has been moved on (everyone in it
-//             slept through the night, or the [6] key): the sky's clock is
-//             real time plus this.
+//   clock     the world's clock in seconds (sky.js): it only runs while
+//             someone is in the world, so it's kept here and carries on
+//             from where it was left. Saves from before this kept `s`, a
+//             shift over real time, instead (see main.js).
 //
 // Whoever runs the world keeps it and saves it now and then; a guest's
 // changes go to them over the connection (main.js), and they pass the
@@ -28,7 +29,9 @@ export class Changes {
     this.cleansed = {};
     this.looted = {};
     this.tents = {};
-    this.shift = 0;
+    this.clock = null;      // null: not known (a world never saved, or an old save)
+    this.oldShift = null;   // an old save's shift over real time
+    this.loaded = false;    // main.js: the saved changes have arrived (until then nothing is saved)
     this.dirty = false;
     this.version = 0;
   }
@@ -64,22 +67,20 @@ export class Changes {
     this.touch();
   }
 
-  setShift(s) {
-    if (!Number.isFinite(s) || Math.abs(s) > 1e9) return;
-    s = Math.round(s);
-    if (s !== this.shift) { this.shift = s; this.touch(); }
-  }
+  // The clock moves every frame, so this doesn't count as a change by
+  // itself (main.js saves it now and then anyway).
+  setClock(t) { if (Number.isFinite(t) && t >= 0 && t < 1e11) this.clock = t; }
 
   // Forget deaths long past (their places are filled again).
   prune(day, keep) {
     for (const k of Object.keys(this.dead)) if (day - this.dead[k] > keep) { delete this.dead[k]; this.dirty = true; }
   }
 
-  save() { return { d: this.dead, c: Object.keys(this.cleansed).map(Number), l: Object.keys(this.looted), t: this.tents, s: this.shift }; }
+  save() { return { d: this.dead, c: Object.keys(this.cleansed).map(Number), l: Object.keys(this.looted), t: this.tents, ...(this.clock !== null ? { w: Math.round(this.clock) } : {}) }; }
 
   // From a save or the network: checked, since it came from outside.
   load(o) {
-    this.dead = {}; this.cleansed = {}; this.looted = {}; this.tents = {}; this.shift = 0;
+    this.dead = {}; this.cleansed = {}; this.looted = {}; this.tents = {}; this.clock = null; this.oldShift = null;
     if (!o || typeof o !== 'object') { this.version++; return; }
     if (o.d && typeof o.d === 'object') {
       for (const [k, v] of Object.entries(o.d).slice(0, MAX_DEAD)) if (/^\d{1,7}$/.test(k) && Number.isInteger(v) && v >= 0) this.dead[k] = v;
@@ -89,7 +90,8 @@ export class Changes {
     if (o.t && typeof o.t === 'object') {
       for (const [u, t] of Object.entries(o.t).slice(0, MAX_TENTS)) if (USER.test(u) && okTent(t)) this.tents[u] = t;
     }
-    if (Number.isFinite(o.s) && Math.abs(o.s) <= 1e9) this.shift = Math.round(o.s);
+    if (Number.isFinite(o.w) && o.w >= 0 && o.w < 1e11) this.clock = o.w;
+    else this.oldShift = Number.isFinite(o.s) && Math.abs(o.s) <= 1e9 ? o.s : 0;
     this.version++;
   }
 
