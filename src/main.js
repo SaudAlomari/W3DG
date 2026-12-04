@@ -46,6 +46,7 @@ import { Wonders } from './wonders.js';
 import { text as drawText, rgb } from './font.js';
 import { Horse, HorsePuppet } from './horse.js';
 import { drawTent, tentCollider, tentDoor } from './tent.js';
+import { drawCompass } from './compass.js';
 
 const canvas = document.getElementById('screen');
 const renderer = new Renderer(canvas);
@@ -600,6 +601,10 @@ function unstick() {
 function applySave(st) {
   bag.load(st?.bag);
   horse = Horse.load(st?.horse);
+  player.mount = null; player.seat = 0;
+  // Your waypoint on the map (and the compass), if you'd put one down.
+  const wp = st?.wp;
+  mapView.waypoint = Array.isArray(wp) && Number.isFinite(wp[0]) && Number.isFinite(wp[1]) ? { x: wp[0], z: wp[1] } : null;
   player.sleep = null; player.lie = 0; player.ghost = false; player.alt = 0;
   knowledge = new Knowledge(scene.map);
   knowledge.load(st?.know);
@@ -640,6 +645,7 @@ function snapshot() {
     home: { x: p.spawn.x, z: p.spawn.z, yaw: p.spawn.yaw, place: p.spawn.place ?? -1 },
     bag: bag.save(), know: knowledge.save(),
     ...(horse ? { horse: horse.save() } : {}),
+    ...(mapView.waypoint ? { wp: [Math.round(mapView.waypoint.x * 10) / 10, Math.round(mapView.waypoint.z * 10) / 10] } : {}),
   };
 }
 
@@ -758,8 +764,14 @@ const padActions = {
   // On the MAP tab: R3 zooms (2x, 3x, 1x), the right stick moves the view.
   mapZoom: () => { if (gameMenu.tabId === 'map') mapView.cycleZoom(player); },
   mapPan: (dx, dy) => { if (gameMenu.tabId === 'map') mapView.pan(dx, dy); },
+  // On the MAP tab: the left stick moves a cursor, A puts a waypoint there
+  // (or takes it away).
+  mapCursor: (dx, dy) => { if (gameMenu.tabId === 'map') mapView.moveCursor(dx, dy, player); },
   menuMove: (d) => { if (gameMenu.tabId === 'bag') gameMenu.bagMove(d); },
-  menuPick: () => { if (gameMenu.tabId === 'bag') gameMenu.bagUse(); },
+  menuPick: () => {
+    if (gameMenu.tabId === 'bag') gameMenu.bagUse();
+    else if (gameMenu.tabId === 'map') mapView.pickAtCursor(player);
+  },
   use: () => use(),
   talkMove: (d) => talk.move(d),
   talkPick: () => talk.choose(),
@@ -780,8 +792,9 @@ function tell(msg, secs = 4) { say2 = msg; say2Until = performance.now() + secs 
 
 function findUse() {
   if (mode !== 'game' || !player.alive || talk.open) return null;
-  // Asleep: the one thing to do is get up.
+  // Asleep: the one thing to do is get up. On your horse: get off.
   if (player.sleep) return { label: 'GET UP', act: () => getUp() };
+  if (player.mount) return { label: 'DISMOUNT', act: () => dismount() };
   const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
   let best = null, bd = Infinity;
   const consider = (o, reach = 2.4, cone = 0.85) => {
@@ -955,6 +968,7 @@ let tentTouched = false;   // pitched or packed before the world's changes arriv
 // its door facing you. { ok, said }.
 function pitchTent() {
   if (pocket) return { ok: false, said: 'NO ROOM FOR A TENT HERE' };
+  if (player.mount) return { ok: false, said: 'GET DOWN FROM YOUR HORSE FIRST' };
   if (changes.tents[me()]) return { ok: false, said: 'YOUR TENT IS UP ALREADY. PACK IT UP FIRST.' };
   if (indoors()) return { ok: false, said: 'NOT INDOORS' };
   const x = player.x - Math.sin(player.yaw) * 2.3, z = player.z - Math.cos(player.yaw) * 2.3;
@@ -993,6 +1007,21 @@ function indoors() {
   return !pocket && land.ceilings.some((c) => underCeiling(c, player.x, player.z));
 }
 
+// --- Waypoint and compass (mapview.js, compass.js) --------------------------------
+//
+// A waypoint is put down on the MAP tab (right click, a long press, or A on
+// the pad's cursor; the same again on it takes it away). The compass, top
+// right, shows it and the places you know of nearby. Getting there takes it
+// away too.
+
+const WAYPOINT_REACHED = 8; // metres
+function reachWaypoint() {
+  const w = mapView.waypoint;
+  if (!w || pocket || Math.hypot(w.x - player.x, w.z - player.z) > WAYPOINT_REACHED) return;
+  mapView.waypoint = null;
+  tell('YOU REACHED YOUR WAYPOINT');
+}
+
 // --- Horses (horse.js) -----------------------------------------------------------
 
 function buyHorse() {
@@ -1005,9 +1034,40 @@ const horseColliders = (x, z) => scene.collidersAt(x, z).concat(tentColliders(x,
 
 function horsePanel() {
   openPanel(`YOUR ${horse.name}`, horse.waiting ? 'IT WAITS WHERE YOU LEFT IT.' : 'IT FOLLOWS YOU EVERYWHERE BUT INDOORS.', [
+    { label: 'RIDE', act: () => mountHorse() },
     horse.waiting ? { label: 'FOLLOW ME', act: () => { horse.waiting = false; tell('YOUR HORSE FOLLOWS YOU'); } }
       : { label: 'WAIT HERE', act: () => { horse.waiting = true; tell('YOUR HORSE WAITS HERE'); } },
   ]);
+}
+
+// Up into the saddle: you steer it now (player.js ride), till you get off
+// (E / A / USE: DISMOUNT). It goes where you go, but not indoors.
+function mountHorse() {
+  if (!horse || player.mount || !player.alive || player.sleep || player.ghost || pocket) return;
+  horse.waiting = false;
+  horse.ridden = true;
+  player.mount = horse;
+  player.x = horse.x; player.z = horse.z;
+  player.heading = horse.heading;
+  player.yaw = horse.heading - Math.PI;
+  player.pitch = 0;
+  tell('YOU MOUNT YOUR HORSE');
+}
+
+// Off again, beside it (on its left, or its right, or wherever there's room).
+// `quiet`: no message (going somewhere else, or fallen).
+function dismount(quiet = false) {
+  if (!player.mount) return;
+  const h = player.mount;
+  player.mount = null;
+  player.seat = 0;
+  h.ridden = false;
+  const cols = land.colliders.concat(tentColliders(h.x, h.z));
+  for (const a of [Math.PI / 2, -Math.PI / 2, Math.PI, 0]) {
+    const x = h.x + Math.sin(h.heading + a) * 1.05, z = h.z + Math.cos(h.heading + a) * 1.05;
+    if (isFree(x, z, 0.4, cols) && !land.ceilings?.some((c) => underCeiling(c, x, z))) { player.x = x; player.z = z; break; }
+  }
+  if (!quiet) tell('YOU GET DOWN FROM YOUR HORSE');
 }
 
 // Your pose for the others: your horse goes with it.
@@ -1024,6 +1084,8 @@ function updateHorsePuppets(dt) {
     if (!h || h.coat !== hs[6]) horsePuppets.set(id, h = new HorsePuppet(Number.isInteger(hs[6]) ? hs[6] : 0));
     h.set(hs);
     h.update(dt);
+    // Ridden: right under its rider.
+    if (p.pose.rd) { h.x = p.x; h.z = p.z; h.h = p.h; }
   }
   for (const id of horsePuppets.keys()) if (!others.has(id)) horsePuppets.delete(id);
 }
@@ -1066,7 +1128,7 @@ async function runCommand(line) {
 
 function toggleGhost() {
   player.ghost = !player.ghost;
-  if (player.ghost) { getUp(); say('GHOST MODE: FLY WHERE YOU LOOK, SPACE UP, C DOWN'); }
+  if (player.ghost) { getUp(); dismount(true); say('GHOST MODE: FLY WHERE YOU LOOK, SPACE UP, C DOWN'); }
   else { unstick(); say('GHOST MODE OFF'); }
 }
 
@@ -1085,7 +1147,8 @@ async function remoteCommand(m) {
 // The prompt for what's in front of you, and lines of news.
 function drawPrompts() {
   const W = renderer.width;
-  if (useTarget && !talk.open && !gameMenu.open && !menu.active) {
+  // (DISMOUNT only shows once the horse stands still: no need for it at a gallop.)
+  if (useTarget && !talk.open && !gameMenu.open && !menu.active && !(player.mount && player.mount.walk > 0.3)) {
     const key = gamepad.connected ? 'A' : touch.wanted ? '' : 'E';
     drawText(renderer, `${key ? `(${key}) ` : ''}${useTarget.label}`, W / 2, 176, 1, rgb(255, 238, 200), { align: 'center' });
   }
@@ -1149,6 +1212,7 @@ function onDeath(npc) {
 
 // Moving the player somewhere else on the land at once.
 function teleport(x, z, yaw) {
+  dismount(true);
   player.x = x; player.z = z; player.yaw = yaw; player.heading = yaw + Math.PI;
   keepInside(player);
   unstick();
@@ -1157,6 +1221,7 @@ function teleport(x, z, yaw) {
 
 function enterPocket(p) {
   if (pocket) return;
+  dismount(true);
   pocketBack = { x: player.x, z: player.z, yaw: player.yaw };
   pocket = p; land = p;
   setWorld(p);
@@ -1392,17 +1457,26 @@ function frame(now) {
     const worldTargets = pocket && !asGuest ? [...npcs, ...remoteList] : null;
     const otherCol = otherColliders();
     const npcCol = asGuest && !pocket ? [...npcPuppets.values()].filter((p) => p.visible && !p.pose.dead && !(p.pose.fa > 0.5)).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.3 })) : cast.filter((n) => !n.lying).map((n) => n.collider);
+    const wasAt = [player.x, player.z];
     player.update(dt, land.colliders.concat(npcCol, otherCol, tentColliders(player.x, player.z)));
+    if (player.mount) {
+      // Horses don't go under roofs: pulled up at the door.
+      if (indoors()) { player.x = wasAt[0]; player.z = wasAt[1]; }
+      // Fallen (or dead): off you come.
+      if (!player.alive) dismount(true);
+    }
     sleeping(dt, asGuest);
+    reachWaypoint();
     // Your horse follows you about (but waits outside, and while you're away
     // down a dungeon or up in the sky); everyone else's goes where they say.
     // (Left waiting a long way off, it just stands there till you come back.)
-    if (horse && !pocket && !(horse.waiting && Math.hypot(horse.x - player.x, horse.z - player.z) > 80)) horse.update(dt, player, indoors(), horseColliders);
+    if (horse && player.mount === horse) horse.carry(dt, player);
+    else if (horse && !pocket && !(horse.waiting && Math.hypot(horse.x - player.x, horse.z - player.z) > 80)) horse.update(dt, player, indoors(), horseColliders);
     updateHorsePuppets(dt);
     if (pocket) pocket.contain(player); else keepInside(player);
     playerCollider.x = player.x;
     playerCollider.z = player.z;
-    playerCollider.r = player.alive ? 0.35 : 0;
+    playerCollider.r = player.alive ? (player.mount ? 0.6 : 0.35) : 0;
     if (!asGuest) {
       const dynamic = [playerCollider, ...npcs.map((n) => n.collider), ...otherCol];
       for (const npc of npcs) {
@@ -1499,6 +1573,7 @@ function frame(now) {
   drawSleep();
   for (const p of others.values()) p.label(renderer);
   if (!menu.active) hud.draw(renderer, player, seen);
+  if (!menu.active && !gameMenu.open && !pocket) drawCompass(renderer, player, scene.map, knowledge, mapView.waypoint, time);
   if (!menu.active) drawPrompts();
   if (!menu.active) talk.draw(renderer);
   if (!menu.active) gameMenu.draw(renderer, scene, pocket && pocketBack ? Object.assign(Object.create(player), pocketBack) : player, dt, { pad: gamepad.connected, touch: touch.wanted, info: bagInfo });
@@ -1583,5 +1658,5 @@ window.__w3dg = {
     player.frozen = false;
   },
   mapView, gameMenu, openGameMenu, closeGameMenu,
-  get horse() { return horse; }, buyHorse, pitchTent, packTent, trySleep, getUp, bedsNear, runCommand, findUse, talk, bagInfo,
+  get horse() { return horse; }, buyHorse, mountHorse, dismount, startTalk, myPose, pitchTent, packTent, trySleep, getUp, bedsNear, runCommand, findUse, talk, bagInfo,
   player, renderer, get scene() { return scene; }, sky, get npcs() { return npcs; }, get society() { return society; }, get pocket() { return pocket; }, get secrets() { return secrets; }, get changes() { return changes; }, get monsters() { return monsters; }, wonders, bag, teleport, use, enterPocket, leavePocket, pocketFor, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; }, setCam: (c) => { testCam = c; } };

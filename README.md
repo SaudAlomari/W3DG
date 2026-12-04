@@ -81,6 +81,18 @@ in, drag with the left button or a finger, or push the right stick, to
 move round. You're the small triangle pointing the way you face. The world never stops for the game menu (even
 on your own): you stand still while it's open and can still be attacked.
 
+**Waypoint**: on the map, right click (or hold a finger still on it for
+half a second, or on a gamepad move the + cursor with the left stick and
+press A) to put a yellow flag down there. The same on the flag takes it
+away, and so does getting there. It's kept in your save. The space right
+of the map says how far it is and which way.
+
+**Compass**: top right, a small dial that turns with you (up is the way
+you're looking; N in red). The places you know of within 600 m are dots
+where they lie (dim: only heard of), with the name of the one most nearly
+ahead under it, and your waypoint is a yellow diamond (held on the rim when
+it's further off) with how far it is.
+
 Menus: arrows or WASD and Enter / Esc, the mouse, or the gamepad (D-pad or
 left stick, A pick, B back, X delete a letter, Start OK).
 
@@ -189,6 +201,11 @@ other players), and with traders, smiths, innkeepers and priests, **TRADE**
 (buy and sell) and, at the inn, **A BED FOR THE NIGHT** (heals you, and you
 wake there after dying). E also reads a signpost.
 
+The choices are tall rows (easy to tap). About half of them show at once:
+the list scrolls as you move down it (W / S, arrows, D-pad or left stick),
+with the mouse wheel over it, or by swiping it with a finger. A bar on the
+right shows where you are in it.
+
 ### Sleeping, tents and horses
 
 From **sunset (18:00) to sunrise (06:00)** you can sleep: E at any bed
@@ -211,9 +228,18 @@ A **horse** (stablehands, traders and merchants, 120 coins) follows you
 about: walking close behind, trotting or galloping to catch up, and
 turning up beside you if it gets left far behind. It won't come indoors,
 down a dungeon or up to a sky island: it waits outside and comes on when
-you come out. E at it: **WAIT HERE** / **FOLLOW ME**. It's kept in your
+you come out. E at it: **RIDE**, **WAIT HERE** / **FOLLOW ME**. It's kept in your
 save, and the others in the world see it (your browser runs it and sends
 where it is with your pose).
+
+**Riding** (your own horse only): up in the saddle, the same controls
+steer it (WASD, the left stick, the touch stick). It turns towards the way
+you push and trots; run (Shift, L3, RUN) gallops, which costs the horse,
+not your stamina. In first person or the shoulder view, pulling straight
+back backs it up. It still won't go under a roof. E (A, the USE button)
+gets you down beside it; so does falling, going down a dungeon, or being
+carried off. You can still fight from the saddle. Everyone sees you riding
+(your pose says so).
 
 ### Finding your way
 
@@ -305,7 +331,8 @@ Click the game screen to capture the mouse; press Esc to let it go.
 | P              | Pause menu (resume, invite, players, save, quit to worlds) |
 | Tab            | Game menu (character, bag, map); Q / E switch tabs |
 | M              | Game menu on the map tab                           |
-| E              | Talk, read a signpost, open, go in (whatever's in front of you) |
+| E              | Talk, read a signpost, open, go in (whatever's in front of you); on your horse, get down |
+| Right click (map) | Put down / take away the waypoint                 |
 
 The **Full screen** button under the game fills the screen with it, kept at
 4:3 with black bars. Esc or the ✕ in the corner leaves. On iPhone, where
@@ -329,7 +356,8 @@ page opens so the browser shows the pad to the game.
 | D-pad left/right | Previous / next weapon                         |
 | Start            | Game menu (LT / RT switch tabs, B closes)      |
 | Select (Back)    | Pause menu                                     |
-| A                | Talk, read, open, go in (what the prompt says); in a conversation, choose |
+| A                | Talk, read, open, go in (what the prompt says); in a conversation, choose; on the map, put down / take away the waypoint at the + |
+| Left stick (map) | Move the map's + cursor (the map follows it at the edges) |
 
 ## Weapons
 
@@ -415,6 +443,7 @@ start a fight between NPCs.
 - `src/talk.js`, `src/items.js`, `src/knowledge.js`: talking and trading, the bag, what you know of the map
 - `src/secrets.js`, `src/monsters.js`, `src/beasts.js`, `src/pocket.js`, `src/wonders.js`: the world's dangers and secrets, monsters and their bodies, dungeons and sky islands, and the strange things out there
 - `src/changes.js`: what players changed in the world (the world's save)
-- `src/horse.js`, `src/tent.js`: horses (their bodies, following you, other players' horses) and tents
+- `src/horse.js`, `src/tent.js`: horses (their bodies, following you, being ridden, other players' horses) and tents
+- `src/compass.js`: the compass, top right
 - `src/worlds.js`: talking to the server about worlds and the characters in them
 - `src/main.js`: game loop, HUD and effect toggles, going into a world (hosting or joining)
