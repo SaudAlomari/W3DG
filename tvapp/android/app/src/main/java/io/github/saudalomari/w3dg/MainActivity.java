@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.PointerIcon;
@@ -173,8 +174,13 @@ public class MainActivity extends Activity {
         // when the page doesn't claim it, which would close the app mid-game.
         // The game reads those buttons through the Gamepad API anyway, so a
         // Back that comes from a pad is dropped here.
-        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && fromPad(e)) return true;
-        return super.dispatchKeyEvent(e);
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && fromPad(e)) {
+            Log.d("W3DG", "pad Back dropped " + e);
+            return true;
+        }
+        boolean used = super.dispatchKeyEvent(e);
+        if (fromPad(e)) Log.d("W3DG", "pad key " + KeyEvent.keyCodeToString(e.getKeyCode()) + " action=" + e.getAction() + " used=" + used);
+        return used;
     }
 
     @SuppressWarnings("deprecation")

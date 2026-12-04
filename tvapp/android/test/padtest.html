@@ -8,7 +8,8 @@
 const out = document.getElementById('out');
 const ever = new Set();
 let last = '';
-function report(line) { fetch('/report?' + encodeURIComponent(line)).catch(() => {}); }
+const t0 = performance.now();
+function report(line) { fetch('/report?' + encodeURIComponent(((performance.now() - t0) / 1000).toFixed(2) + ' ' + line)).catch(() => {}); }
 let ls = 'no';
 try { localStorage.setItem('t', '1'); ls = localStorage.getItem('t') === '1' ? 'yes' : 'no'; } catch (e) { ls = 'error'; }
 const rtc = typeof RTCPeerConnection === 'function' ? 'yes' : 'no';

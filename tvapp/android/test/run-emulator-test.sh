@@ -47,5 +47,7 @@ log "still in app after pad B: $(adb shell dumpsys activity activities | grep -m
 log "--- page reports ---"
 cat "$HERE/report.log" >> "$OUT/result.txt" 2>/dev/null
 adb logcat -d -b main -b system -b crash > "$OUT/logcat.txt"
+log "--- app key log ---"; grep " W3DG" "$OUT/logcat.txt" >> "$OUT/result.txt"
+rm "$OUT/logcat.txt"  # too big to keep in the repo
 kill $SERVER
 cat "$OUT/result.txt"
