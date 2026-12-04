@@ -1,0 +1,30 @@
+++ seq 1 60
++ for i in $(seq 1 60)
+++ tr -d '\r'
+++ adb shell getprop sys.boot_completed
++ '[' 1 = 1 ']'
++ break
++ sleep 20
++++ dirname tvapp/android/test/run-emulator-test.sh
+++ cd tvapp/android/test
+++ pwd
++ HERE=/home/runner/work/W3DG/W3DG/tvapp/android/test
++ PKG=io.github.saudalomari.w3dg
++ adb root
+get-state error: device offline
++ sleep 5
++ adb wait-for-device
++ adb logcat -G 16M
++ adb shell settings put global stay_on_while_plugged_in 7
+cmd: Can't find service: settings
++ adb shell input keyevent WAKEUP
+cmd: Can't find service: input
++ adb install -r tvapp/w3dg-tv.apk
+Performing Streamed Install
+adb: failed to install tvapp/w3dg-tv.apk: cmd: Can't find service: package
+
++ log 'INSTALL FAILED'
++ echo 'INSTALL FAILED'
++ tee -a tvapp-test-results/result.txt
+INSTALL FAILED
++ exit 1
