@@ -1,0 +1,41 @@
+#!/bin/bash
+# CI emulator test for the TV app. Run by .github/workflows/tvapp.yml inside
+# a booted emulator. Writes everything to $OUT (screenshots + log).
+set -x
+APK="$1"; OUT="$2"; mkdir -p "$OUT"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PKG=io.github.saudalomari.w3dg
+log() { echo "$*" | tee -a "$OUT/result.txt"; }
+shot() { adb exec-out screencap -p > "$OUT/$1.png"; }
+
+adb root; sleep 3; adb wait-for-device
+adb install -r "$APK" || { log "INSTALL FAILED"; exit 1; }
+log "installed: $(adb shell pm path $PKG)"
+log "leanback launcher entry: $(adb shell cmd package query-activities -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER | grep -c $PKG)"
+
+# 1) The real game page.
+adb shell am start -W -n $PKG/.MainActivity
+sleep 25; shot 1_game
+log "game resumed: $(adb shell dumpsys activity activities | grep -m1 -E 'ResumedActivity|topResumedActivity')"
+
+# 2) The gamepad test page, served from the runner on localhost.
+(cd "$HERE" && rm -f report.log && python3 server.py) &
+SERVER=$!
+sleep 2
+adb reverse tcp:8000 tcp:8000
+adb shell am force-stop $PKG
+adb shell am start -W -n $PKG/.MainActivity --es url http://localhost:8000/padtest.html
+sleep 8; shot 2_padtest_before
+adb push "$HERE/pad.json" /data/local/tmp/pad.json
+adb shell "uinput - < /data/local/tmp/pad.json" > "$OUT/uinput.txt" 2>&1 &
+PAD=$!
+sleep 9;  shot 3_after_buttons
+sleep 3;  shot 4_sticks
+wait $PAD
+log "input devices: $(adb shell dumpsys input | grep -iE 'Xbox|Gamepad|Joystick' | head -5)"
+log "still in app after pad B: $(adb shell dumpsys activity activities | grep -m1 -E 'ResumedActivity|topResumedActivity')"
+log "--- page reports ---"
+cat "$HERE/report.log" >> "$OUT/result.txt" 2>/dev/null
+adb logcat -d -s chromium:* cr_*:* AndroidRuntime:E > "$OUT/logcat.txt"
+kill $SERVER
+cat "$OUT/result.txt"

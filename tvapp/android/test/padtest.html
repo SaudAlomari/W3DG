@@ -1,0 +1,34 @@
+<!doctype html>
+<!-- Emulator test page for the TV app (served on localhost by CI only):
+     shows and reports what the page can see of the gamepad, storage and
+     WebRTC. Each change is sent to /report so CI can read it. -->
+<html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{background:#000;color:#0f0;font:28px monospace;margin:20px}</style></head>
+<body><div id="out">waiting for a gamepad…</div><script>
+const out = document.getElementById('out');
+const ever = new Set();
+let last = '';
+function report(line) { fetch('/report?' + encodeURIComponent(line)).catch(() => {}); }
+let ls = 'no';
+try { localStorage.setItem('t', '1'); ls = localStorage.getItem('t') === '1' ? 'yes' : 'no'; } catch (e) { ls = 'error'; }
+const rtc = typeof RTCPeerConnection === 'function' ? 'yes' : 'no';
+report(`START ua=${navigator.userAgent} localStorage=${ls} rtc=${rtc} getGamepads=${typeof navigator.getGamepads}`);
+let dc = 'n/a';
+try { const pc = new RTCPeerConnection(); pc.createDataChannel('x'); pc.createOffer().then(o => { dc = o.sdp.includes('webrtc-datachannel') ? 'yes' : 'no'; report('DATACHANNEL offer=' + dc); }).catch(e => report('DATACHANNEL error ' + e)); } catch (e) { report('DATACHANNEL error ' + e); }
+addEventListener('gamepadconnected', e => report('CONNECTED ' + e.gamepad.id + ' mapping=' + e.gamepad.mapping));
+addEventListener('keydown', e => report('KEYDOWN ' + e.key + ' ' + e.code));
+function tick() {
+  const pads = [...(navigator.getGamepads ? navigator.getGamepads() : [])].filter(Boolean);
+  let s = `localStorage ${ls} · RTCPeerConnection ${rtc} · datachannel ${dc}<br>pads: ${pads.length}<br>`;
+  for (const p of pads) {
+    const pressed = p.buttons.map((b, i) => b.pressed ? i : -1).filter(i => i >= 0);
+    pressed.forEach(i => ever.add(i));
+    s += `${p.id}<br>mapping=${p.mapping}<br>pressed=[${pressed}] ever=[${[...ever].sort((a, b) => a - b)}]<br>axes=${p.axes.map(a => a.toFixed(2)).join(',')}`;
+    const line = `PAD id=${p.id} mapping=${p.mapping} pressed=[${pressed}] axes=${p.axes.map(a => a.toFixed(2)).join(',')}`;
+    if (line !== last) { last = line; report(line); }
+  }
+  out.innerHTML = s;
+  requestAnimationFrame(tick);
+}
+tick();
+</script></body></html>

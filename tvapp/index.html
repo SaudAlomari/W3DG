@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>W3DG TV app</title>
+  <style>
+    body { background: #000; color: #ccc; font: 18px/1.5 monospace; margin: 0; padding: 32px 48px; }
+    h1 { color: #e1d7be; font-size: 32px; margin: 0 0 8px; }
+    h2 { color: #e1d7be; font-size: 22px; margin: 28px 0 8px; }
+    a.get { display: inline-block; margin: 16px 0 4px; padding: 16px 28px; background: #222; color: #fff;
+            border: 2px solid #777; border-radius: 6px; font-size: 24px; text-decoration: none; }
+    a.get:focus, a.get:hover { background: #444; border-color: #fff; outline: none; }
+    code { color: #fff; background: #222; padding: 2px 6px; border-radius: 4px; }
+    ol { padding-left: 28px; } li { margin: 4px 0; }
+    .note { color: #888; }
+    img { image-rendering: pixelated; border: 1px solid #333; vertical-align: middle; }
+  </style>
+</head>
+<body>
+  <h1>W3DG for Google TV</h1>
+  <p>A tiny app that opens the game page full screen on an Android TV or Google TV
+     (Chromecast), so your paired gamepad works in the game. It holds no copy of the
+     game: it always shows the live page, so it never needs updating when the game changes.</p>
+
+  <a class="get" href="w3dg-tv.apk" download autofocus>Download the TV app (APK)</a>
+  <p class="note">Direct link: <code>saudalomari.github.io/W3DG/tvapp/w3dg-tv.apk</code></p>
+  <p class="note">A web page can only download the file. Android always shows its own
+     "Install?" screen, which you confirm once with the remote.</p>
+
+  <h2>Install with the Downloader app (easiest on Google TV)</h2>
+  <ol>
+    <li>On the TV, install <b>Downloader</b> (by AFTVnews) from the Play Store.</li>
+    <li>Turn on developer mode: <b>Settings → System → About</b>, then click
+        <b>Android TV OS build</b> 7 times until it says you're a developer.</li>
+    <li>Allow Downloader to install apps: <b>Settings → Apps → Security &amp; restrictions →
+        Unknown sources</b>, turn on <b>Downloader</b>.</li>
+    <li>Open Downloader, type <code>saudalomari.github.io/W3DG/tvapp/w3dg-tv.apk</code>
+        and press Go.</li>
+    <li>When it's downloaded, choose <b>Install</b>, then <b>Done</b>.
+        You can delete the downloaded file afterwards.</li>
+  </ol>
+
+  <h2>Or with a TV web browser</h2>
+  <p>Open this page, press the download button, then open the downloaded file.
+     The browser needs the same permission as in step 3 (turn on the browser's name under
+     <b>Unknown sources</b>).</p>
+
+  <h2>Playing</h2>
+  <ol>
+    <li>The app is called <b>W3DG</b> <img src="banner.png" alt="" width="96" height="54">.
+        On Google TV it appears under <b>Apps → Your apps</b>; long-press it to add it to your favourites on the home screen.</li>
+    <li>Pair the gamepad in <b>Settings → Remotes &amp; accessories</b> if you haven't.</li>
+    <li>Open W3DG and press any button on the pad once, so the game sees it.</li>
+    <li>The remote's Back button closes the app. The pad's B button never does; it stays in the game.</li>
+  </ol>
+
+  <h2>Updating</h2>
+  <p>Only needed if the app itself changes (not the game). Install the new APK the same way;
+     it replaces the old one and keeps your saves and login.</p>
+</body>
+</html>
