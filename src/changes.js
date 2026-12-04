@@ -6,18 +6,29 @@
 //             (RETURN_DAYS in society.js), then someone new moves in.
 //   cleansed  place id -> 1: a cursed ruin lifted with holy water.
 //   looted    "kind:id" -> 1: a hoard or chest emptied (dungeon:4, isle:1).
+//   tents     username -> [x, z, angle]: a player's tent, pitched there
+//             (one each; packed up again, it's gone from here).
+//   shift     seconds the world's clock has been moved on (everyone in it
+//             slept through the night, or the [6] key): the sky's clock is
+//             real time plus this.
 //
 // Whoever runs the world keeps it and saves it now and then; a guest's
 // changes go to them over the connection (main.js), and they pass the
 // whole thing back round so everyone's world matches.
 
 const MAX_DEAD = 600;
+const MAX_TENTS = 40;
+const USER = /^[a-z0-9_-]{3,16}$/;
+const LIMIT = 2100;          // metres from the middle: anywhere in the world
+const okTent = (t) => Array.isArray(t) && t.length === 3 && t.every((v) => typeof v === 'number' && Number.isFinite(v)) && Math.abs(t[0]) < LIMIT && Math.abs(t[1]) < LIMIT;
 
 export class Changes {
   constructor() {
     this.dead = {};
     this.cleansed = {};
     this.looted = {};
+    this.tents = {};
+    this.shift = 0;
     this.dirty = false;
     this.version = 0;
   }
@@ -41,30 +52,55 @@ export class Changes {
   loot(key) { if (!this.looted[key]) { this.looted[key] = 1; this.touch(); } }
   isLooted(key) { return !!this.looted[key]; }
 
+  // A player's tent, pitched at (x, z) facing `a`, or packed up (null).
+  tent(user, at) {
+    if (!USER.test(user ?? '')) return;
+    if (at) {
+      const t = [Math.round(at[0] * 100) / 100, Math.round(at[1] * 100) / 100, Math.round(at[2] * 1000) / 1000];
+      if (!okTent(t) || (!this.tents[user] && Object.keys(this.tents).length >= MAX_TENTS)) return;
+      this.tents[user] = t;
+    } else if (this.tents[user]) delete this.tents[user];
+    else return;
+    this.touch();
+  }
+
+  setShift(s) {
+    if (!Number.isFinite(s) || Math.abs(s) > 1e9) return;
+    s = Math.round(s);
+    if (s !== this.shift) { this.shift = s; this.touch(); }
+  }
+
   // Forget deaths long past (their places are filled again).
   prune(day, keep) {
     for (const k of Object.keys(this.dead)) if (day - this.dead[k] > keep) { delete this.dead[k]; this.dirty = true; }
   }
 
-  save() { return { d: this.dead, c: Object.keys(this.cleansed).map(Number), l: Object.keys(this.looted) }; }
+  save() { return { d: this.dead, c: Object.keys(this.cleansed).map(Number), l: Object.keys(this.looted), t: this.tents, s: this.shift }; }
 
   // From a save or the network: checked, since it came from outside.
   load(o) {
-    this.dead = {}; this.cleansed = {}; this.looted = {};
-    if (!o || typeof o !== 'object') return;
+    this.dead = {}; this.cleansed = {}; this.looted = {}; this.tents = {}; this.shift = 0;
+    if (!o || typeof o !== 'object') { this.version++; return; }
     if (o.d && typeof o.d === 'object') {
       for (const [k, v] of Object.entries(o.d).slice(0, MAX_DEAD)) if (/^\d{1,7}$/.test(k) && Number.isInteger(v) && v >= 0) this.dead[k] = v;
     }
     if (Array.isArray(o.c)) for (const id of o.c.slice(0, 500)) if (Number.isInteger(id) && id >= 0) this.cleansed[id] = 1;
     if (Array.isArray(o.l)) for (const k of o.l.slice(0, 500)) if (typeof k === 'string' && /^[a-z]{1,10}:\d{1,6}$/.test(k)) this.looted[k] = 1;
+    if (o.t && typeof o.t === 'object') {
+      for (const [u, t] of Object.entries(o.t).slice(0, MAX_TENTS)) if (USER.test(u) && okTent(t)) this.tents[u] = t;
+    }
+    if (Number.isFinite(o.s) && Math.abs(o.s) <= 1e9) this.shift = Math.round(o.s);
     this.version++;
   }
 
-  // One change from a guest: { t: 'kill'|'cleanse'|'loot', ... }.
+  // One change from a guest: { t: 'kill'|'cleanse'|'loot'|'tent', ... }.
+  // A tent change carries `u`, who it belongs to: the host fills that in
+  // from who sent it (see main.js), so nobody can move someone else's.
   apply(c, day) {
     if (!c || typeof c !== 'object') return;
     if (c.t === 'cleanse' && Number.isInteger(c.id)) this.cleanse(c.id);
     else if (c.t === 'loot' && typeof c.key === 'string' && /^[a-z]{1,10}:\d{1,6}$/.test(c.key)) this.loot(c.key);
     else if (c.t === 'kill' && Number.isInteger(c.id)) this.kill(c.id, day);
+    else if (c.t === 'tent') this.tent(c.u, c.at ? [c.at[0], c.at[1], c.at[2]] : null);
   }
 }

@@ -6,6 +6,8 @@
 //                        (login is the email or the username)
 //   GET  /auth/me        Authorization: Bearer <token>   -> { username, email }
 //   POST /auth/logout    Authorization: Bearer <token>   -> { ok: true }
+//   GET  /auth/role?u=<username>  (logged in)  -> { username, role }: role is
+//                        'admin', 'player', or null if there's no such user
 //
 // New accounts start pending: register answers { pending: true } and they
 // can't log in until an admin approves them. Admin only (checked here, on
@@ -281,6 +283,16 @@ export async function handleAuth(request, env) {
     if (pathname === '/auth/me' && request.method === 'GET') {
       const s = await sessionUser(bucket, request);
       return s ? reply(request, 200, publicUser(s.user)) : reply(request, 401, { error: 'PLEASE LOG IN AGAIN' });
+    }
+    // Is someone an admin? (Logged in only. Players' browsers ask before
+    // obeying a command another player's admin console sent them.)
+    if (pathname === '/auth/role' && request.method === 'GET') {
+      const s = await sessionUser(bucket, request);
+      if (!s) return reply(request, 401, { error: 'PLEASE LOG IN AGAIN' });
+      const u = new URL(request.url).searchParams.get('u') ?? '';
+      if (!USERNAME.test(u)) return reply(request, 400, { error: 'BAD USERNAME' });
+      const user = await getJSON(bucket, `users/${u}`);
+      return reply(request, 200, { username: u, role: user?.role ?? null });
     }
     if (request.method !== 'POST') return reply(request, 405, { error: 'NOT ALLOWED' });
     if (pathname === '/auth/logout') {

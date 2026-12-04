@@ -54,7 +54,7 @@ export class Sky {
     this.rain = 0;
     this.storm = 0;
     this.forced = null;   // a weather picked with the [5] key, or null for the schedule
-    this.shift = 0;       // seconds added to the clock with the [6] key
+    this.shift = 0;       // seconds added to the clock ([6] key, sleeping through the night); kept in the world's changes
     this.flashes = 0;     // lightning strikes so far (sent to guests so they flash too)
     this.flash = 0;       // brightness of the current flash, 0..1
     this.pending = [];    // [seconds from now, strength] flashes still to come
@@ -101,6 +101,7 @@ export class Sky {
     this.tod = ((n(env.d) % 1) + 1) % 1;
     this.rain = Math.max(0, Math.min(1, n(env.r)));
     this.storm = Math.max(0, Math.min(1, n(env.s)));
+    if (Number.isFinite(env.sh)) this.shift = env.sh;
     const f = n(env.f);
     if (this.synced && f > this.flashes) this.strike();
     this.flashes = f;
@@ -109,7 +110,7 @@ export class Sky {
 
   // The sky in a few numbers, for the host to send.
   env() {
-    return { d: Math.round(this.tod * 1e5) / 1e5, r: Math.round(this.rain * 1e3) / 1e3, s: Math.round(this.storm * 1e3) / 1e3, f: this.flashes };
+    return { d: Math.round(this.tod * 1e5) / 1e5, r: Math.round(this.rain * 1e3) / 1e3, s: Math.round(this.storm * 1e3) / 1e3, f: this.flashes, sh: Math.round(this.shift) };
   }
 
   strike() {
@@ -137,6 +138,21 @@ export class Sky {
     const m = Math.floor(this.tod * 24 * 60);
     return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   }
+
+  // Hours (0..24) on the clock now.
+  get hour() { return this.tod * 24; }
+
+  // Night: from sunset (18:00) until sunrise (06:00), when you can sleep.
+  get night() { const h = this.hour; return h >= 18 || h < 6; }
+
+  // What part of the day it is, in words.
+  get partOfDay() {
+    const h = this.hour;
+    return h < 5 ? 'NIGHT' : h < 7 ? 'SUNRISE' : h < 12 ? 'MORNING' : h < 14 ? 'NOON' : h < 17 ? 'AFTERNOON' : h < 19 ? 'SUNSET' : h < 22 ? 'EVENING' : 'NIGHT';
+  }
+
+  // Seconds of clock from now until the next sunrise (06:00).
+  untilSunrise() { return ((0.25 - this.tod + 1) % 1) * DAY; }
 
   get weatherName() {
     return this.storm > 0.5 ? 'storm' : this.rain > 0.5 ? 'rain' : 'clear';

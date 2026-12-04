@@ -34,6 +34,8 @@
 //                (see settings.js; the touch controls show behind it while
 //                it's open, so you can see the change)
 //   players      who else is in the world right now, and who's running it
+//   cmd          admin only (COMMAND BLOCK in the pause menu): type a command
+//                (help() lists them; main.js runs them) and see what it said
 //   notice       a message and OK (kicked, declined, connection lost)
 //
 // Works the same with the mouse (point and click, or tap on a phone), the
@@ -72,6 +74,9 @@ const USER_GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', '456789-_'];
 const INVITE_MAX = 16;
 // The login / register page's grid: the characters an email needs too.
 const AUTH_GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', '456789@._-'];
+// The command block's grid: brackets for the commands.
+const CMD_GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', '456789()_-'];
+const CMD_LINES = 12;  // lines of the command block's output kept
 
 // The boxes on the login and register pages.
 const FIELDS = {
@@ -81,6 +86,7 @@ const FIELDS = {
   username: { label: 'USERNAME', max: 16 },
   rpass: { label: 'PASSWORD', max: auth.PASSWORD_MAX, secret: true },
   rpass2: { label: 'CONFIRM PASSWORD', max: auth.PASSWORD_MAX, secret: true },
+  cmd: { label: 'COMMAND', max: 40, cmd: true },
 };
 const BOX_CHARS = 37; // characters that fit in a box
 const LIST_PAGE = 8;  // users shown a page
@@ -111,7 +117,8 @@ export class Menu {
     this.padHeld = new Set();
     this.repeat = { dir: null, t: 0 };
 
-    this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '' };
+    this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '', cmd: '' };
+    this.cmdOut = [];      // the command block's output
     this.caps = false;     // the grid types capitals into a password
     this.busy = false;     // waiting for the server
     this.userLists = {};   // admin: { pending: [...], registered: [...] }
@@ -210,7 +217,8 @@ export class Menu {
       return;
     }
     if (err) return this.say(err);
-    this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '' };
+    this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '', cmd: '' };
+    this.cmdOut = [];      // the command block's output
     this.open('worlds');
     this.say(`WELCOME, ${auth.account.username}`);
   }
@@ -370,7 +378,19 @@ export class Menu {
     const fields = this.items.filter((it) => it.field);
     const i = fields.indexOf(this.items[this.focus]);
     if (i >= 0 && i < fields.length - 1) this.focus = this.items.indexOf(fields[i + 1]);
+    else if (this.page === 'cmd') this.runCommand();
     else this.submitAuth();
+  }
+
+  // The command block: run what's typed (main.js knows the commands).
+  async runCommand() {
+    const line = this.form.cmd.trim();
+    if (!line) return;
+    this.form.cmd = '';
+    this.cmdOut.push(`> ${line}`);
+    const said = await this.hooks.command?.(line);
+    for (const l of [].concat(said ?? [])) this.cmdOut.push(l);
+    this.cmdOut = this.cmdOut.slice(-CMD_LINES);
   }
 
   typeForm(f, ch) {
@@ -379,6 +399,9 @@ export class Menu {
     const code = ch.charCodeAt(0);
     if (def.secret) {
       if (code < 32 || code > 126) return;
+    } else if (def.cmd) {
+      ch = ch.toLowerCase();
+      if (!/[a-z0-9()_ ,-]/.test(ch)) return;
     } else {
       ch = ch.toLowerCase();
       if (!/[a-z0-9@._+-]/.test(ch)) return;
@@ -479,11 +502,12 @@ export class Menu {
         ], 120);
         break;
       case 'entry': {
-        AUTH_GRID.forEach((row, r) => [...row].forEach((ch, c) => items.push({
+        const grid = this.entryField === 'cmd' ? CMD_GRID : AUTH_GRID;
+        grid.forEach((row, r) => [...row].forEach((ch, c) => items.push({
           label: ch, key: true, x: GRID_X + c * CELL_W, y: GRID_Y + r * CELL_H, w: CELL_W - 2, h: CELL_H - 2,
           act: () => this.type(ch),
         })));
-        const y = GRID_Y + AUTH_GRID.length * CELL_H + 6, bw = 40, gap = 5, x0 = (W - (4 * bw + 3 * gap)) / 2;
+        const y = GRID_Y + grid.length * CELL_H + 6, bw = 40, gap = 5, x0 = (W - (4 * bw + 3 * gap)) / 2;
         const secret = FIELDS[this.entryField]?.secret;
         [secret ? [this.caps ? 'UPPER' : 'LOWER', () => { this.caps = !this.caps; }] : ['CLEAR', () => { this.form[this.entryField] = ''; }],
           ['DEL', () => this.erase()], ['OK', () => this.submit()], ['BACK', () => this.back()]]
@@ -550,6 +574,7 @@ export class Menu {
         list([
           { label: 'RESUME', act: () => this.hooks.resume() },
           ...(owner ? [{ label: 'INVITE USER', act: () => this.open('winvite') }] : []),
+          ...(auth.account.role === 'admin' ? [{ label: 'COMMAND BLOCK', act: () => this.open('cmd') }] : []),
           { label: `PLAYERS (${this.hooks.players().length + 1})`, act: () => this.open('players') },
           { label: 'SETTINGS', act: () => this.open('settings') },
           { label: 'SAVE GAME', disabled: this.busy, act: () => this.saveNow() },
@@ -571,6 +596,13 @@ export class Menu {
           { label: 'RESET', act: () => setSetting({ ...DEFAULTS }) },
           { label: 'BACK', act: () => this.back() },
         ], 70, 220, 13);
+        break;
+      }
+      case 'cmd': {
+        fields(['cmd'], 40);
+        const bw = 72, gap = 12, x0 = (W - (3 * bw + 2 * gap)) / 2;
+        [['RUN', () => this.runCommand()], ['HELP', () => { this.form.cmd = 'help()'; this.runCommand(); }], ['BACK', () => this.back()]]
+          .forEach(([label, act], i) => items.push({ label, x: x0 + i * (bw + gap), y: 60, w: bw, h: 13, act }));
         break;
       }
       case 'players': {
@@ -645,7 +677,7 @@ export class Menu {
       case 'mremove': this.open('members'); break;
       case 'waiting': this.hooks.cancelJoin(); this.open('world'); break;
       case 'pause': this.hooks.resume(); break;
-      case 'players': case 'settings': this.open('pause'); break;
+      case 'players': case 'settings': case 'cmd': this.open('pause'); break;
       case 'notice': this.hooks.toTitle(); break;
     }
   }
@@ -979,6 +1011,11 @@ export class Menu {
             W / 2, 72, 1, all ? C.head : this.time * 2 & 1 ? C.title : C.note, { align: 'center' });
         }
         break;
+      case 'cmd':
+        text(renderer, 'COMMAND BLOCK', W / 2, 12, 2, C.hi, { align: 'center' });
+        this.cmdOut.forEach((l, i) => text(renderer, l.slice(0, 50), 14, 82 + i * 10, 1, l.startsWith('>') ? C.head : C.text));
+        if (!this.cmdOut.length) text(renderer, 'TYPE HELP() TO SEE THE COMMANDS', W / 2, 82, 1, C.dim, { align: 'center' });
+        break;
       case 'settings':
         text(renderer, 'SETTINGS', W / 2, 36, 2, C.hi, { align: 'center' });
         head('MARGINS ARE SCREEN PIXELS', 56);
@@ -1078,6 +1115,7 @@ export class Menu {
   hint() {
     if (this.page === 'login' || this.page === 'register') return 'TYPE IN THE BOX  ENTER: NEXT  A: LETTER GRID';
     if (this.page === 'entry') return 'PICK LETTERS  X: DELETE  START/ENTER: DONE';
+    if (this.page === 'cmd') return 'TYPE A COMMAND  ENTER: RUN  ESC/B: BACK';
     if (this.page === 'checking') return '';
     if (this.typing) return 'TYPE, OR PICK LETTERS - ENTER/START: OK  ESC/B: BACK';
     if (this.page === 'look' || this.page === 'settings') return 'ARROWS/D-PAD: CHOOSE, CHANGE  A: PICK  B: BACK';

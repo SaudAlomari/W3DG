@@ -33,7 +33,8 @@
 //                          before seeds have none and the game makes one from the id)
 //   chars/<id>/<username>  { name, look, created, played, playTime, state }
 //   uworlds/<username>     { ids: [...] }   the worlds a user owns or is a member of
-//   wchanges/<id>          { d: { personId: day }, c: [placeId], l: ["dungeon:4"] }
+//   wchanges/<id>          { d: { personId: day }, c: [placeId], l: ["dungeon:4"],
+//                            t: { username: [x, z, angle] } (tents), s: clock shift (seconds) }
 //                          what players changed in the world: the land itself comes
 //                          from the seed, so this is all that needs keeping (see
 //                          src/changes.js)
@@ -60,12 +61,20 @@ const changesKey = (id) => `wchanges/${id}`;
 // The world's changes, checked (the same rules as src/changes.js load()).
 function cleanChanges(o) {
   if (!o || typeof o !== 'object') return null;
-  const out = { d: {}, c: [], l: [] };
+  const out = { d: {}, c: [], l: [], t: {}, s: 0 };
   if (o.d && typeof o.d === 'object') {
     for (const [k, v] of Object.entries(o.d).slice(0, 600)) if (/^\d{1,7}$/.test(k) && Number.isInteger(v) && v >= 0 && v < 1e7) out.d[k] = v;
   }
   if (Array.isArray(o.c)) out.c = [...new Set(o.c.filter((id) => Number.isInteger(id) && id >= 0 && id < 1e5))].slice(0, 500);
   if (Array.isArray(o.l)) out.l = [...new Set(o.l.filter((k) => typeof k === 'string' && /^[a-z]{1,10}:\d{1,6}$/.test(k)))].slice(0, 500);
+  // Players' tents: username -> [x, z, angle].
+  if (o.t && typeof o.t === 'object') {
+    for (const [u, t] of Object.entries(o.t).slice(0, 40)) {
+      if (USERNAME.test(u) && Array.isArray(t) && t.length === 3 && t.every((v) => typeof v === 'number' && Number.isFinite(v)) && Math.abs(t[0]) < 2100 && Math.abs(t[1]) < 2100) out.t[u] = t;
+    }
+  }
+  // Seconds the world's clock was moved on (sleeping through the night).
+  if (Number.isFinite(o.s) && Math.abs(o.s) <= 1e9) out.s = Math.round(o.s);
   return out;
 }
 
@@ -138,6 +147,10 @@ function cleanState(s) {
       : null,
     bag: cleanBag(s.bag),
     know: cleanKnow(s.know),
+    // Their horse (see src/horse.js): where it stands, its coat, waiting or not.
+    horse: s.horse && typeof s.horse === 'object'
+      ? { x: num(s.horse.x, -2100, 2100), z: num(s.horse.z, -2100, 2100), h: num(s.horse.h, -10, 10), c: Math.round(num(s.horse.c, 0, 9)), w: !!s.horse.w }
+      : null,
   };
 }
 

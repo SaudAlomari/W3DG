@@ -10,7 +10,13 @@
 //   a, wp          attack progress (-1 = not swinging), weapon id
 //   b, ai, d, f    block, aim, bow draw, fire heat (0..1 each)
 //   ap, s, l       aim pitch, punching side, arrow on the string
-//   fl, fa, sk, g  flinch, fall (dead), sink into the ground, gone
+//   fl, fa, sk, g  flinch, fall (dead, or lying down), sink into the ground
+//                  (negative: raised, on a bed or flying), gone
+// Players also send:
+//   dd             dead
+//   sl             asleep (1), for sleeping through the night together
+//   hd             hidden (a ghost, or asleep in a tent): NPCs can't see them
+//   hs             their horse, if they have one out (horse.js Horse.pose)
 
 import { groundY } from './terrain.js';
 import { WEAPONS, MONSTER_WEAPONS } from './weapons.js';
@@ -29,7 +35,8 @@ export function playerPose(p) {
     x: r3(p.x), z: r3(p.z), h: r3(p.heading), w: r3(p.walk), r: r3(p.run), p: r3(p.phase), t: r3(p.time),
     hy: r3(p.headYaw), hp: r3(-p.pitch * 0.45), a: r3(p.attack), wp: p.weapon.id, b: r3(p.blockAmt),
     ai: r3(c.aimAmt), d: r3(c.charge), f: r3(c.heat), ap: r3(p.pitch), s: c.side ?? 0, l: !!c.loaded,
-    fl: r3(p.flinch * 0.7), fa: r3(p.fall), sk: 0, g: false,
+    fl: r3(p.flinch * 0.7), fa: r3(Math.max(p.fall, p.lie ?? 0)), sk: r3(-(p.alt ?? 0) - (p.lie ?? 0) * (p.sleep?.lift ?? 0)), g: false,
+    dd: !p.alive, sl: p.sleep && (p.lie ?? 0) > 0.8 ? 1 : 0, hd: !!p.hidden,
   };
 }
 
@@ -94,7 +101,7 @@ export class Puppet {
     const p = this.pose;
     if (!this.visible) return;
     const def = BY_ID[p.wp] ?? BY_ID.fists;
-    if (!p.fa) renderer.drawMesh(blobShadow(), translationXZ(this.x, this.z));
+    if (!p.fa && !(p.sk < -0.3)) renderer.drawMesh(blobShadow(), translationXZ(this.x, this.z));
     this.character.pose({
       walk: p.w, run: p.r, phase: p.p, time: p.t, headYaw: p.hy, headPitch: p.hp, seed: this.seed,
       flinch: p.fl, attack: p.a, weapon: def.pose, block: p.b, aim: p.ai, draw: p.d, fire: p.f,
@@ -107,7 +114,7 @@ export class Puppet {
   // The name floating over their head (after the 3D drawing, like HUD bars).
   label(renderer) {
     if (!this.visible || !this.name) return;
-    const at = project(renderer, this.x, groundY(this.x, this.z) + 2.05 * this.character.scale, this.z);
+    const at = project(renderer, this.x, groundY(this.x, this.z) - (this.pose.sk ?? 0) + 2.05 * this.character.scale, this.z);
     if (!at || at[2] > 14) return;
     text(renderer, this.name, at[0], at[1] - 8, 1, rgb(230, 220, 190), { align: 'center' });
   }
