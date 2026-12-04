@@ -91,6 +91,19 @@ export class Knowledge {
     this.news.push({ text: `MAP OF ${m.regions[r].name}`, time: 4 });
   }
 
+  // The whole map (the admin's unlockMap()): every bit of land explored and
+  // every place seen. How many places were new.
+  unlockAll() {
+    this.bits.fill(0xff);
+    let n = 0;
+    for (const p of this.map.places) {
+      if (this.places.get(p.id) !== SEEN) n++;
+      this.places.set(p.id, SEEN);
+    }
+    this.version++;
+    return n;
+  }
+
   // For the save: { e: explored bits (base64), p: [[id, how], ...] }.
   save() {
     let s = '';
