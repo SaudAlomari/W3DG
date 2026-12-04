@@ -1,14 +1,21 @@
 #!/bin/bash
 # CI emulator test for the TV app. Run by .github/workflows/tvapp.yml inside
 # a booted emulator. Writes everything to $OUT (screenshots + log).
-set -x
 APK="$1"; OUT="$2"; mkdir -p "$OUT"
+exec > >(tee "$OUT/script.log") 2>&1
+set -x
+# Wait until the TV home screen is really up.
+for i in $(seq 1 60); do [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break; sleep 5; done
+sleep 20
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PKG=io.github.saudalomari.w3dg
 log() { echo "$*" | tee -a "$OUT/result.txt"; }
 shot() { adb exec-out screencap -p > "$OUT/$1.png"; }
 
-adb root; sleep 3; adb wait-for-device
+adb root; sleep 5; adb wait-for-device
+adb logcat -G 16M
+adb shell settings put global stay_on_while_plugged_in 7
+adb shell input keyevent WAKEUP
 adb install -r "$APK" || { log "INSTALL FAILED"; exit 1; }
 log "installed: $(adb shell pm path $PKG)"
 log "leanback launcher entry: $(adb shell cmd package query-activities -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER | grep -c $PKG)"
@@ -36,6 +43,6 @@ log "input devices: $(adb shell dumpsys input | grep -iE 'Xbox|Gamepad|Joystick'
 log "still in app after pad B: $(adb shell dumpsys activity activities | grep -m1 -E 'ResumedActivity|topResumedActivity')"
 log "--- page reports ---"
 cat "$HERE/report.log" >> "$OUT/result.txt" 2>/dev/null
-adb logcat -d -s chromium:* cr_*:* AndroidRuntime:E > "$OUT/logcat.txt"
+adb logcat -d -b main -b system -b crash > "$OUT/logcat.txt"
 kill $SERVER
 cat "$OUT/result.txt"
