@@ -394,8 +394,13 @@ Blocking (hold right click) stops blows from the front (within about 70
 degrees): 85% of a melee hit, all of an arrow, 60% of fire. Each point
 stopped costs 0.9 stamina; without enough, the guard breaks for 1.2 s.
 
-At 0 health you fall, YOU DIED shows, and you get up at the spawn point
-5 s later. NPCs fall and lie there, sink away after 12 s, and a replacement
+At 0 health you fall, YOU DIED shows, and 5 s later you wake up as if it
+was all a dream: back where you last woke from a night's sleep, with exactly
+what you had then (coins, bag, weapon, horse, tent, inn). Anything used,
+sold, bought or found since is undone. Each wake at sunrise writes this
+respawn save; a character who never slept uses how they were when they
+first came in. What you learned (map, rumours), the world's clock, other
+players and the world's changes are not rewound. NPCs fall and lie there, sink away after 12 s, and a replacement
 of the same kind (with a new random weapon) walks in 20 s after the death.
 
 NPCs come in three kinds, told apart by their headband:

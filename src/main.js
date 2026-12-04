@@ -106,6 +106,7 @@ const talk = new Talk(canvas);
 let torch = 0;           // seconds of torchlight left
 const NO_COLLIDERS = [];
 let horse = null;        // your horse, if you've bought one (horse.js; kept in your save)
+let dream = null;        // your respawn save: you as you last woke up (see Dying, below)
 const horsePuppets = new Map(); // other players' horses, by their id
 let sleepTime = 0;       // seconds asleep so far
 // Your username (tents are kept by it). Offline tests have none.
@@ -641,7 +642,8 @@ function applySave(st) {
   }
   player.respawn();
   knowledge.visit(player.x, player.z);
-  if (!st) return;
+  dream = null;
+  if (!st) { dream = takeDream(false); return; }
   player.x = st.x; player.z = st.z;
   keepInside(player);
   unstick();
@@ -652,6 +654,9 @@ function applySave(st) {
   if (w) player.equip(w);
   while (VIEWS.includes(st.view) && view.mode !== st.view) view.cycle();
   player.view = view.mode;
+  // Where you'd wake if you died: as you last woke up. Never slept yet:
+  // as you are now (a new character: as you started).
+  dream = okDream(st.dream) ?? takeDream(false);
 }
 
 // The player's state for the save. Dead: you'd get up at the spawn point,
@@ -659,15 +664,21 @@ function applySave(st) {
 function snapshot() {
   const p = player, s = p.stats, dead = !p.alive;
   const at = pocket && pocketBack ? pocketBack : p;
+  const keep = {
+    know: knowledge.save(), dream,
+    ...(mapView.waypoint ? { wp: [Math.round(mapView.waypoint.x * 10) / 10, Math.round(mapView.waypoint.z * 10) / 10] } : {}),
+  };
+  // Dead: you'll wake as you last woke up, so that's what's saved.
+  if (dead && dream) { const { tent, ...d } = dream; return { ...d, view: view.mode, ...keep }; }
   return {
     x: dead ? p.spawn.x : at.x, z: dead ? p.spawn.z : at.z,
     yaw: dead ? p.spawn.yaw : at.yaw, pitch: dead ? 0 : p.pitch,
     view: view.mode, weapon: p.weapon.id,
     health: dead ? s.max.health : s.health, stamina: dead ? s.max.stamina : s.stamina, mana: dead ? s.max.mana : s.mana,
     home: { x: p.spawn.x, z: p.spawn.z, yaw: p.spawn.yaw, place: p.spawn.place ?? -1 },
-    bag: bag.save(), know: knowledge.save(),
+    bag: bag.save(),
     ...(horse ? { horse: horse.save() } : {}),
-    ...(mapView.waypoint ? { wp: [Math.round(mapView.waypoint.x * 10) / 10, Math.round(mapView.waypoint.z * 10) / 10] } : {}),
+    ...keep,
   };
 }
 
@@ -962,6 +973,9 @@ function sleeping(dt, asGuest) {
     s.health = s.max.health; s.stamina = s.max.stamina; s.mana = s.max.mana;
     getUp();
     tell('YOU WAKE AT SUNRISE, RESTED.', 5);
+    // If you die from here on, you wake up here again, just like this.
+    dream = takeDream(true);
+    saveGame();
     return;
   }
   // Whoever runs the world moves the clock on once everyone is asleep.
@@ -1287,7 +1301,55 @@ function leavePocket(quiet = false) {
   if (!quiet && pocketBack) teleport(pocketBack.x, pocketBack.z, pocketBack.yaw + Math.PI);
   pocketBack = null;
 }
-player.onRespawn = () => leavePocket(true);
+player.onRespawn = () => { leavePocket(true); wakeFromDream(); };
+
+// --- Dying ------------------------------------------------------------------
+//
+// Death is a bad dream. Each time you wake from a night's sleep, you're
+// remembered just as you are: where you woke, your coins and bag, your
+// weapon, your horse (where it stood), your tent (pitched or packed), your
+// inn. Die, and you wake up there again with exactly that: whatever you
+// used, sold, bought or found since never happened. What you learned (your
+// map, rumours) you keep, and the world goes on: its clock, the other
+// players, the dead and the emptied hoards aren't put back.
+
+// You, as you are now, to wake up as. `tent`: with your tent as it is
+// (only once the world's changes have loaded; otherwise left alone).
+function takeDream(tent) {
+  const { know, wp, dream: _, ...d } = snapshot();
+  const s = player.stats;
+  d.health = s.max.health; d.stamina = s.max.stamina; d.mana = s.max.mana; d.pitch = 0;
+  if (tent && changes.loaded) d.tent = changes.tents[me()] ?? null;
+  return d;
+}
+
+// A saved dream, checked.
+function okDream(d) {
+  if (!d || typeof d !== 'object' || !Number.isFinite(d.x) || !Number.isFinite(d.z)) return null;
+  if ('tent' in d && d.tent !== null && !(Array.isArray(d.tent) && d.tent.length === 3 && d.tent.every(Number.isFinite))) delete d.tent;
+  return d;
+}
+
+// Back from the dead: wake as you last woke up.
+function wakeFromDream() {
+  const d = dream;
+  if (!d) return;
+  dismount(true);
+  bag.load(d.bag);
+  if (horse) horse.ridden = false;
+  horse = Horse.load(d.horse);
+  const home = d.home && Number.isFinite(d.home.x) ? d.home : null;
+  if (home) player.spawn = { x: home.x, z: home.z, yaw: home.yaw ?? 0, place: home.place };
+  const w = WEAPONS.find((x) => x.id === d.weapon);
+  if (w) player.equip(w);
+  if ('tent' in d) {
+    const now = changes.tents[me()] ?? null, then = d.tent;
+    if (JSON.stringify(now) !== JSON.stringify(then)) { changed({ t: 'tent', u: me(), at: then }); tentTouched = true; }
+  }
+  teleport(d.x, d.z, Number.isFinite(d.yaw) ? d.yaw : player.yaw);
+  tell('YOU WAKE WITH A START. IT WAS ONLY A DREAM...', 6);
+  if (mode === 'game') saveGame();
+}
 
 function pocketFor(kind, thing) {
   const k = `${kind}:${thing.id}`;
@@ -1703,5 +1765,5 @@ window.__w3dg = {
     player.frozen = false;
   },
   mapView, gameMenu, openGameMenu, closeGameMenu,
-  get horse() { return horse; }, buyHorse, mountHorse, dismount, startTalk, myPose, pitchTent, packTent, trySleep, getUp, bedsNear, runCommand, findUse, talk, bagInfo,
+  get horse() { return horse; }, get dream() { return dream; }, buyHorse, mountHorse, dismount, startTalk, myPose, pitchTent, packTent, trySleep, getUp, bedsNear, runCommand, findUse, talk, bagInfo,
   player, renderer, get scene() { return scene; }, sky, get npcs() { return npcs; }, get society() { return society; }, get pocket() { return pocket; }, get secrets() { return secrets; }, get changes() { return changes; }, get monsters() { return monsters; }, wonders, bag, teleport, use, enterPocket, leavePocket, pocketFor, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; }, setCam: (c) => { testCam = c; } };
