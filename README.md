@@ -235,10 +235,11 @@ where it is with your pose).
 **Riding** (your own horse only): up in the saddle, the same controls
 steer it (WASD, the left stick, the touch stick). It turns towards the way
 you push and trots; run (Shift, L3, RUN) gallops, which costs the horse,
-not your stamina. In first person or the shoulder view, pulling straight
-back backs it up. It still won't go under a roof. E (A, the USE button)
+not your stamina. In first person (view 1), the shoulder view (2), or
+while aiming a bow or the glove in any view, it faces where you look and
+strafes: sideways at a bit over half pace, backwards at a walk. It still won't go under a roof. E (A, the USE button)
 gets you down beside it; so does falling, going down a dungeon, or being
-carried off. You can still fight from the saddle. Everyone sees you riding
+carried off. From the saddle only the bow and the flame glove work: no sword or fists (blocking still does). Everyone sees you riding
 (your pose says so).
 
 ### Finding your way

@@ -22,9 +22,11 @@
 // A blow wakes you. Asleep in a tent, nothing can find you (`hidden`).
 //
 // Riding your horse (main.js mounts you: `mount` is the Horse): the same
-// controls steer it. It turns towards the way you push (in first person
-// and the shoulder view, pulling straight back backs it up instead), at a
-// trot, or a gallop with run, which costs the horse and not you. You sit
+// controls steer it. In the free view it turns towards the way you push;
+// in first person, the shoulder view, or aiming a bow or glove, it faces
+// where you look and strafes (see ride). At a trot, or a gallop with run,
+// which costs the horse and not you. Only the bow and glove can be used up
+// there (no melee). You sit
 // up on its back (`seat`), going up and down with its stride.
 //
 // Ghost mode (the admin's ghost() command): nothing stops you and the NPCs
@@ -60,7 +62,12 @@ const NO_HEAD = new Set(['head']);
 const RESPAWN = 5;          // seconds from death to getting up again
 // Riding: metres per second at a trot and a gallop, backing up; how fast
 // it turns (radians per second); how wide it is to bump into things.
-const TROT = 4.6, GALLOP = 11, BACK_UP = 1.4, RIDE_TURN = 2.6, HORSE_RADIUS = 0.55;
+const TROT = 4.6, GALLOP = 11, RIDE_TURN = 2.6, HORSE_RADIUS = 0.55;
+// Strafing on horseback (views 1 and 2, or aiming): how fast it swings
+// round to face where you look, and its pace sideways and backwards as a
+// share of its pace ahead.
+const STRAFE_TURN = 5, STRAFE_SIDE = 0.6, STRAFE_BACK = 0.35;
+const clampTurn = (t, max) => Math.sign(t) * Math.min(Math.abs(t), max);
 // Saddle height (horse.js: the top of the saddle), and how far below the
 // hips joint you sit (the seat of the pelvis).
 const SADDLE = 1.49, SEAT = 0.15, HIPS = 0.92;
@@ -176,6 +183,8 @@ export class Player {
   // lost focus). Right click cancels any aim, then blocks while held.
   primaryDown() {
     if (!this.alive || this.sleep) return;
+    // No swinging a sword or fists from the saddle: only the bow and glove.
+    if (this.mount && this.weapon.type === 'melee') { this.onNote?.('NO MELEE ON HORSEBACK: BOW OR GLOVE ONLY'); return; }
     this.primary = true;
     this.control.down(this);
   }
@@ -400,24 +409,32 @@ export class Player {
     this.headYaw = approach(this.headYaw, Math.abs(aim) < 1.9 ? Math.max(-0.9, Math.min(0.9, aim)) : 0, 6, dt);
   }
 
-  // Steer the horse you're on: it turns towards the way you push the
-  // stick / keys (relative to the camera, like walking), and goes the way
-  // it faces, slower while it's still turning. Straight back in first
-  // person or the shoulder view backs it up.
+  // Steer the horse you're on. Free view (3): it turns towards the way you
+  // push the stick / keys (relative to the camera, like walking), and goes
+  // the way it faces, slower while it's still turning. First person (1),
+  // the shoulder view (2), or aiming a bow or glove in any view: it faces
+  // where the camera looks and strafes, like walking does (sideways and
+  // back slower than ahead).
   ride(dt, fwd, side, moving, galloping, slowed, colliders) {
     this.bob = 0;
-    if (!moving || !this.alive) return;
+    if (!this.alive) return;
     const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
     const len = Math.hypot(fwd, side);
+    const strafe = this.view !== 'free' || (this.aiming && this.weapon.type !== 'melee');
+    if (strafe) this.heading = wrap(this.heading + clampTurn(wrap(this.yaw + Math.PI - this.heading), STRAFE_TURN * dt));
+    if (!moving) return;
+    const dx = -sy * fwd + cy * side, dz = -cy * fwd - sy * side;
     let speed, dir;
-    if (this.view !== 'free' && fwd < 0 && Math.abs(side) < 0.35) {
-      speed = -BACK_UP * Math.min(1, len);
-      dir = this.heading;
+    if (strafe) {
+      // Ahead: full pace; sideways a bit over half; straight back a walk.
+      const ahead = fwd / len;
+      const k = ahead >= 0 ? STRAFE_SIDE + (1 - STRAFE_SIDE) * ahead : STRAFE_SIDE + (STRAFE_BACK - STRAFE_SIDE) * -ahead;
+      speed = (galloping ? GALLOP : TROT) * slowed * Math.min(1, len) * k;
+      dir = Math.atan2(dx, dz);
     } else {
-      const dx = -sy * fwd + cy * side, dz = -cy * fwd - sy * side;
       const want = Math.atan2(dx, dz);
       const turn = wrap(want - this.heading);
-      this.heading = wrap(this.heading + Math.sign(turn) * Math.min(Math.abs(turn), RIDE_TURN * dt));
+      this.heading = wrap(this.heading + clampTurn(turn, RIDE_TURN * dt));
       speed = (galloping ? GALLOP : TROT) * slowed * Math.min(1, len) * Math.max(0.15, Math.cos(turn));
       dir = this.heading;
     }

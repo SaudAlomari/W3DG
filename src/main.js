@@ -1075,6 +1075,7 @@ function mountHorse() {
   horse.waiting = false;
   horse.ridden = true;
   player.mount = horse;
+  player.equip(player.weapon); // (stops any swing in progress: no melee from the saddle)
   player.x = horse.x; player.z = horse.z;
   player.heading = horse.heading;
   player.yaw = horse.heading - Math.PI;
@@ -1217,6 +1218,8 @@ const bagInfo = {
   }),
 };
 let cleanse = () => wonders.cleanse();  // holy water's work
+// What the player can't do just now (a sword on horseback), as a line on screen.
+player.onNote = (msg) => tell(msg, 2.5);
 
 // --- Secrets, dangers and changes to the world ------------------------------
 
