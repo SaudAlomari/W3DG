@@ -15,7 +15,7 @@ import { World, setWorld, groundY, seedFromId, WORLD_HALF } from './terrain.js';
 import { Sky, WEATHERS, DAY } from './sky.js';
 import { isFree } from './collide.js';
 import { Player } from './player.js';
-import { ViewCamera, VIEWS, VIEW_NAMES } from './camera.js';
+import { ViewCamera, VIEWS, VIEW_NAMES, underCeiling } from './camera.js';
 import { Arrows, rayDistance, GRAVITY } from './arrows.js';
 import { meleeStrike, arrowDamage, strike } from './combat.js';
 import { WEAPONS } from './weapons.js';
@@ -24,7 +24,7 @@ import { Gamepad } from './gamepad.js';
 import { Menu } from './menu.js';
 import { Host, Guest } from './net.js';
 import { Lobby } from './lobby.js';
-import { account } from './account.js';
+import { account, isAdmin } from './account.js';
 import { Puppet, playerPose, npcPose } from './puppet.js';
 import { Character } from './character.js';
 import { lookFor, cleanAppearance, sameAppearance } from './appearance.js';
@@ -44,6 +44,8 @@ import { Monsters, lootOf } from './monsters.js';
 import { makeDungeon, makeIsland } from './pocket.js';
 import { Wonders } from './wonders.js';
 import { text as drawText, rgb } from './font.js';
+import { Horse, HorsePuppet } from './horse.js';
+import { drawTent, tentCollider, tentDoor } from './tent.js';
 
 const canvas = document.getElementById('screen');
 const renderer = new Renderer(canvas);
@@ -100,6 +102,11 @@ const pockets = new Map();
 const talk = new Talk(canvas);
 let torch = 0;           // seconds of torchlight left
 const NO_COLLIDERS = [];
+let horse = null;        // your horse, if you've bought one (horse.js; kept in your save)
+const horsePuppets = new Map(); // other players' horses, by their id
+let sleepTime = 0;       // seconds asleep so far
+// Your username (tents are kept by it). Offline tests have none.
+const me = () => account.username ?? 'tester';
 const playerCollider = { type: 'circle', x: 0, z: 0, r: 0.35 };
 
 // Number keys toggle PS1 effects so the director can compare looks.
@@ -164,7 +171,7 @@ let netNote = '', netNoteUntil = 0; // a line under the game for a few seconds
 let netTimer = 0;
 const others = new Map();           // id -> Puppet: the other players
 const npcPuppets = new Map();       // as a guest: NPC id -> Puppet
-const otherColliders = () => [...others.values()].filter((p) => p.visible && !p.pose.fa).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.35 }));
+const otherColliders = () => [...others.values()].filter((p) => p.visible && !p.pose.fa && !p.pose.hd).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.35 }));
 const isGuest = () => !!guest && guest.state === 'in';
 let worldPaused = false;            // as a guest: the host says everyone is paused
 const remotes = new Map();          // host: guest number -> RemoteBody
@@ -178,7 +185,8 @@ class RemoteBody {
   get z() { return this.puppet.z; }
   get heading() { return this.puppet.h; }
   get character() { return this.puppet.character; }
-  get alive() { return this.puppet.visible && !(this.puppet.pose.fa > 0); }
+  get alive() { const p = this.puppet.pose; return this.puppet.visible && ('dd' in p ? !p.dd : !(p.fa > 0)); }
+  get hidden() { return !!this.puppet.pose?.hd; }
   get attack() { return this.puppet.pose?.a ?? -1; }
   get weapon() { return WEAPONS.find((w) => w.id === this.puppet.pose?.wp) ?? WEAPONS[0]; }
   get blocking() { return false; }
@@ -194,8 +202,9 @@ const remoteBodies = () => (host ? [...remotes.values()].filter((r) => r.alive) 
 // The nearest living player to an NPC (the one it notices and, if hostile,
 // goes for).
 function nearestPlayer(npc, list) {
-  let best = player, bd = player.alive ? Math.hypot(player.x - npc.x, player.z - npc.z) : Infinity;
+  let best = player, bd = player.alive && !player.hidden ? Math.hypot(player.x - npc.x, player.z - npc.z) : Infinity;
   for (const r of list) {
+    if (r.hidden) continue;
     const d = Math.hypot(r.x - npc.x, r.z - npc.z);
     if (d < bd) { bd = d; best = r; }
   }
@@ -230,6 +239,7 @@ function hostTick() {
   for (const g of host.players) {
     if (!g.pose) continue;
     const p = otherPlayer(g.num, g.name, g.look);
+    p.username = g.id;
     p.set(g.pose);
     if (remotes.get(g.num)?.puppet !== p) remotes.set(g.num, new RemoteBody(g.num, p));
   }
@@ -242,7 +252,7 @@ function hostTick() {
   if (host.players.length) {
     // Each guest gets the NPCs near them.
     const poses = npcs.map((n) => [n, { ...npcPose(n), i: n.id, k: n.kindKey }]);
-    host.broadcast(playerPose(player), (g) => {
+    host.broadcast(myPose(), (g) => {
       const at = g.pose;
       if (!at) return [];
       return poses.filter(([n]) => (n.x - at.x) ** 2 + (n.z - at.z) ** 2 < 46 * 46).map(([, q]) => q);
@@ -252,7 +262,12 @@ function hostTick() {
 
 function guestWorld(m) {
   const seen = new Set();
-  for (const pl of m.players ?? []) { seen.add(pl.id); otherPlayer(pl.id, pl.name, pl.k).set(pl.s); }
+  for (const pl of m.players ?? []) {
+    seen.add(pl.id);
+    const p = otherPlayer(pl.id, pl.name, pl.k);
+    p.username = typeof pl.u === 'string' ? pl.u : null;
+    p.set(pl.s);
+  }
   for (const id of others.keys()) if (!seen.has(id)) others.delete(id);
   const seenNpcs = new Set();
   for (const pose of Array.isArray(m.npcs) ? m.npcs : []) {
@@ -375,8 +390,14 @@ function runWorld() {
     },
     // Someone came in or left: everyone gets the world's changes again.
     change() { changesSent = -1; },
-    // A guest changed something (lifted a curse, emptied a hoard).
-    worldChange(c) { changes.apply(c, Math.floor(sky.clock() / DAY)); },
+    // A guest changed something (lifted a curse, emptied a hoard, pitched
+    // their tent: only ever their own).
+    worldChange(c, from) {
+      if (c?.t === 'tent') c.u = from;
+      changes.apply(c, Math.floor(sky.clock() / DAY));
+    },
+    // A guest's admin command, for us or for another guest.
+    command: (m) => remoteCommand(m),
   });
   getChanges(world.id).then((r) => {
     if (r.error || !current || current.world.id !== world.id) return;
@@ -386,7 +407,13 @@ function runWorld() {
     for (const [k, d] of Object.entries(mine.d)) changes.dead[k] = d;
     for (const id of mine.c) changes.cleansed[id] = 1;
     for (const k of mine.l) changes.looted[k] = 1;
-    changes.dirty = mine.c.length + mine.l.length + Object.keys(mine.d).length > 0;
+    // Our own tent, if we pitched or packed it before the save arrived.
+    const pitched = mine.t[me()];
+    const tentMoved = !!pitched || tentTouched;
+    if (pitched) changes.tents[me()] = pitched; else if (tentTouched) delete changes.tents[me()];
+    // The world's clock: as far on as everyone has slept it.
+    sky.shift = changes.shift;
+    changes.dirty = mine.c.length + mine.l.length + Object.keys(mine.d).length > 0 || tentMoved;
   });
   enterStatus = '';
   inGame();
@@ -416,6 +443,7 @@ function joinWorld(hostName) {
     world: guestWorld,
     hit: guestHit,
     changes: (c) => changes.load(c),
+    command: (m) => remoteCommand(m),
   });
   worldPaused = false;
   sky.synced = false; // our own clock's sky until the host's arrives
@@ -466,6 +494,7 @@ const menu = new Menu(canvas, {
     capture();
   },
   saveGame,
+  command: (line) => runCommand(line),
   toTitle() { leave(false); },
   async quit() {
     await Promise.race([saveGame(), new Promise((r) => setTimeout(r, 2500))]);
@@ -533,6 +562,7 @@ function enterLand(world) {
     pockets.clear();
   }
   changes = new Changes();
+  tentTouched = false;
   society.changes = changes;
   society.onDeath = onDeath;
   secrets = new Secrets(scene, society.people);
@@ -569,6 +599,8 @@ function unstick() {
 // point, fresh: `st` is null for a new character).
 function applySave(st) {
   bag.load(st?.bag);
+  horse = Horse.load(st?.horse);
+  player.sleep = null; player.lie = 0; player.ghost = false; player.alt = 0;
   knowledge = new Knowledge(scene.map);
   knowledge.load(st?.know);
   // Where you wake up: your inn (or where you first woke up). A new
@@ -607,6 +639,7 @@ function snapshot() {
     health: dead ? s.max.health : s.health, stamina: dead ? s.max.stamina : s.stamina, mana: dead ? s.max.mana : s.mana,
     home: { x: p.spawn.x, z: p.spawn.z, yaw: p.spawn.yaw, place: p.spawn.place ?? -1 },
     bag: bag.save(), know: knowledge.save(),
+    ...(horse ? { horse: horse.save() } : {}),
   };
 }
 
@@ -713,6 +746,7 @@ function changeWeather() {
 function skipTime() {
   if (isGuest()) { say('ONLY THE HOST CAN CHANGE THE TIME'); return; }
   sky.shift += DAY / 12;
+  changes.setShift(sky.shift);
 }
 
 function cycleView() {
@@ -746,6 +780,8 @@ function tell(msg, secs = 4) { say2 = msg; say2Until = performance.now() + secs 
 
 function findUse() {
   if (mode !== 'game' || !player.alive || talk.open) return null;
+  // Asleep: the one thing to do is get up.
+  if (player.sleep) return { label: 'GET UP', act: () => getUp() };
   const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
   let best = null, bd = Infinity;
   const consider = (o, reach = 2.4, cone = 0.85) => {
@@ -755,7 +791,9 @@ function findUse() {
     if (d < bd) { bd = d; best = o; }
   };
   const asGuest = isGuest();
-  const folk = asGuest ? [...npcPuppets.values()].filter((p) => p.person && p.visible && !p.pose.dead) : npcs.filter((n) => n.person && n.alive);
+  // (Not anyone asleep in bed: they don't talk till they're woken.)
+  const folk = asGuest ? [...npcPuppets.values()].filter((p) => p.person && p.visible && !p.pose.dead && !(p.pose.fa > 0.3))
+    : npcs.filter((n) => n.person && n.alive && !(n.lying > 0.3));
   for (const n of folk) {
     if (n.person.job === 'outlaw' || n.foe === player) continue;
     consider({ x: n.x, z: n.z, label: `TALK TO ${n.person.first}`, act: () => startTalk(n) });
@@ -763,6 +801,12 @@ function findUse() {
   for (const place of scene.map.places) {
     if ((place.kind !== 'village' && place.kind !== 'city') || Math.hypot(place.x - player.x, place.z - player.z) > place.r + 30) continue;
     for (const sign of scene.layout(place).town.signs) consider({ x: sign.x, z: sign.z, label: 'READ THE SIGNPOST', act: () => startTalk(null, sign) }, 2.2, 1.2);
+    if (!pocket) for (const bed of bedsNear(place)) consider(bed, 1.9, 1.0);
+  }
+  if (!pocket) {
+    const mine = changes.tents[me()];
+    if (mine) consider({ x: mine[0], z: mine[1], label: 'YOUR TENT', act: () => tentPanel(mine) }, 2.9, 1.0);
+    if (horse && !player.ghost) consider({ x: horse.x, z: horse.z, label: `YOUR HORSE`, act: () => horsePanel() }, 2.6, 0.9);
   }
   for (const more of extraUses) for (const o of more()) consider(o, o.reach ?? 2.6, o.cone ?? 1.0);
   return best;
@@ -794,6 +838,8 @@ function startTalk(npc, sign = null) {
       saveGame();
     },
     changed: () => {},
+    hasHorse: () => !!horse,
+    buyHorse,
     onClose: () => {
       if (npc && !isGuest()) npc.talking = null;
       talking = null;
@@ -805,6 +851,236 @@ function startTalk(npc, sign = null) {
   talking = npc;
 }
 let talking = null;      // who we're talking to
+
+// A few things to do with something that isn't a person (your tent, your
+// horse): a panel like talking's.
+function openPanel(title, said, options) {
+  freeze();
+  if (document.pointerLockElement) document.exitPointerLock();
+  talk.start({
+    panel: { title, said, options: [...options, { label: 'LEAVE', act: () => {} }] },
+    onClose: () => { talking = null; player.frozen = false; gamepad.sync(); capture(); },
+  });
+  talking = null;
+}
+
+// --- Sleeping -----------------------------------------------------------------
+//
+// From sunset (18:00) to sunrise (06:00) you can lie down on any bed no one
+// in town sleeps in (a bed of someone dead and buried counts as free), or in
+// your tent. Asleep, the screen goes dark; when everyone in the world is
+// asleep (on your own: just you), whoever runs the world moves its clock on
+// to sunrise, and everyone wakes, rested. Until then you lie there, and E
+// (or A) gets you up again. Something hitting you wakes you too. In a tent
+// nothing can find you; in a bed in town, a hostile thing still can.
+
+// The beds in `place` (a town) that are free, and the taken ones (which
+// just say whose they are), as things to use.
+function bedsNear(place) {
+  if (Math.hypot(place.x - player.x, place.z - player.z) > place.r + 20) return [];
+  const town = scene.layout(place).town;
+  const { folk } = society.people.of(place);
+  const out = [];
+  for (const b of town.buildings) {
+    for (const spot of b.spots?.bed ?? []) {
+      if ((spot.x - player.x) ** 2 + (spot.z - player.z) ** 2 > 9) continue;
+      const owner = folk.find((p) => p.bed && Math.abs(p.bed.x - spot.x) < 0.05 && Math.abs(p.bed.z - spot.z) < 0.05 && !society.isDead(p.id));
+      if (owner) out.push({ x: spot.x, z: spot.z, label: `${owner.first}'S BED`, act: () => tell(`THIS IS ${owner.name}'S BED. FIND ONE NO ONE SLEEPS IN.`) });
+      else out.push({ x: spot.x, z: spot.z, label: sky.night ? 'SLEEP' : 'SLEEP (AFTER SUNSET)', act: () => trySleep({ x: spot.x, z: spot.z, a: spot.a, lift: 0.55, tent: false, out: { x: player.x, z: player.z } }) });
+    }
+  }
+  return out;
+}
+
+function trySleep(spot) {
+  if (!sky.night) return tell(`TOO EARLY TO SLEEP: ${sky.clockText}. YOU CAN SLEEP FROM SUNSET (18:00).`, 5);
+  if (npcs.some((n) => n.foe === player && n.alive)) return tell("YOU CAN'T SLEEP: SOMETHING IS AFTER YOU.");
+  closeGameMenu();
+  player.liedown(spot);
+  sleepTime = 0;
+}
+
+function getUp() {
+  player.wake();
+  sleepTime = 0;
+}
+
+// Players in the world, and how many of them are asleep (you included).
+function sleepers() {
+  const list = [...others.values()].filter((p) => p.visible);
+  return { all: list.length + 1, asleep: list.filter((p) => p.pose.sl).length + (player.sleep && player.lie > 0.8 ? 1 : 0) };
+}
+
+// Each frame while asleep.
+function sleeping(dt, asGuest) {
+  if (!player.sleep) { sleepTime = 0; return; }
+  sleepTime += dt;
+  // Morning (the world's clock was moved on, or it just got light): up.
+  if (!sky.night && sleepTime > 1) {
+    const s = player.stats;
+    s.health = s.max.health; s.stamina = s.max.stamina; s.mana = s.max.mana;
+    getUp();
+    tell('YOU WAKE AT SUNRISE, RESTED.', 5);
+    return;
+  }
+  // Whoever runs the world moves the clock on once everyone is asleep.
+  if (!asGuest && sleepTime > 2.5 && (!host || host.allAsleep) && sleepers().asleep >= sleepers().all) {
+    sky.shift += sky.untilSunrise() + 3; // (a second of clock is a minute of the day)
+    changes.setShift(sky.shift);
+    sky.tick(0);
+  }
+}
+
+// The dark over the screen while you sleep, and what you're waiting for.
+function drawSleep() {
+  const k = player.lie * Math.min(1, sleepTime / 2) * 0.88;
+  if (k <= 0) return;
+  const c = renderer.color, m = 1 - k;
+  for (let i = 0; i < c.length; i++) {
+    const v = c[i];
+    c[i] = (0xff000000 | ((((v >> 16) & 255) * m) << 16) | ((((v >> 8) & 255) * m * 0.95) << 8) | (((v & 255) * m * 0.9) | 0)) >>> 0;
+  }
+  if (!player.sleep) return;
+  const W = renderer.width, { all, asleep } = sleepers();
+  drawText(renderer, 'Z z z', W / 2, 92, 2, rgb(200, 196, 230), { align: 'center' });
+  drawText(renderer, sky.night ? (all > 1 && asleep < all ? `WAITING FOR EVERYONE TO SLEEP (${asleep}/${all})` : 'SLEEPING TILL SUNRISE...') : 'MORNING', W / 2, 116, 1, rgb(220, 214, 196), { align: 'center' });
+  if (player.sleep.tent) drawText(renderer, 'SAFE IN YOUR TENT', W / 2, 128, 1, rgb(150, 160, 130), { align: 'center' });
+}
+
+// --- Tents (tent.js) -------------------------------------------------------------
+
+let tentTouched = false;   // pitched or packed before the world's changes arrived
+
+// Use a tent from the bag: pitch it a couple of metres in front of you,
+// its door facing you. { ok, said }.
+function pitchTent() {
+  if (pocket) return { ok: false, said: 'NO ROOM FOR A TENT HERE' };
+  if (changes.tents[me()]) return { ok: false, said: 'YOUR TENT IS UP ALREADY. PACK IT UP FIRST.' };
+  if (indoors()) return { ok: false, said: 'NOT INDOORS' };
+  const x = player.x - Math.sin(player.yaw) * 2.3, z = player.z - Math.cos(player.yaw) * 2.3;
+  if (!isFree(x, z, 1.35, scene.collidersAt(x, z).concat(tentColliders(x, z)))) return { ok: false, said: 'NO ROOM HERE: FIND OPEN GROUND' };
+  const a = Math.atan2(player.x - x, player.z - z);
+  changed({ t: 'tent', u: me(), at: [x, z, a] });
+  tentTouched = true;
+  return { ok: true, said: 'YOU PITCH YOUR TENT' };
+}
+
+function packTent() {
+  if (!changes.tents[me()]) return;
+  changed({ t: 'tent', u: me(), at: null });
+  tentTouched = true;
+  bag.add('tent');
+  tell('YOU PACK UP YOUR TENT. IT IS IN YOUR BAG.');
+}
+
+function tentPanel(t) {
+  openPanel('YOUR TENT', sky.night ? 'A DRY PLACE TO SLEEP. NOTHING WILL FIND YOU IN HERE.' : `YOU CAN SLEEP IN IT FROM SUNSET (NOW ${sky.clockText}).`, [
+    { label: sky.night ? 'SLEEP IN IT' : 'SLEEP IN IT (AFTER SUNSET)', act: () => trySleep({ x: t[0], z: t[1], a: t[2] + Math.PI, lift: 0.05, tent: true, out: tentDoor(t) }) },
+    { label: 'PACK IT UP', act: () => packTent() },
+  ]);
+}
+
+// Everyone's tents near (x, z), as things to bump into.
+function tentColliders(x, z, r = 24) {
+  const out = [];
+  if (pocket) return out;
+  for (const t of Object.values(changes.tents)) if (Math.abs(t[0] - x) < r && Math.abs(t[1] - z) < r) out.push(tentCollider(t));
+  return out;
+}
+
+// Under a roof (in a house, the tavern, the chapel...).
+function indoors() {
+  return !pocket && land.ceilings.some((c) => underCeiling(c, player.x, player.z));
+}
+
+// --- Horses (horse.js) -----------------------------------------------------------
+
+function buyHorse() {
+  horse = new Horse();
+  horse.bring(player, horseColliders);
+  saveGame();
+}
+
+const horseColliders = (x, z) => scene.collidersAt(x, z).concat(tentColliders(x, z, 6));
+
+function horsePanel() {
+  openPanel(`YOUR ${horse.name}`, horse.waiting ? 'IT WAITS WHERE YOU LEFT IT.' : 'IT FOLLOWS YOU EVERYWHERE BUT INDOORS.', [
+    horse.waiting ? { label: 'FOLLOW ME', act: () => { horse.waiting = false; tell('YOUR HORSE FOLLOWS YOU'); } }
+      : { label: 'WAIT HERE', act: () => { horse.waiting = true; tell('YOUR HORSE WAITS HERE'); } },
+  ]);
+}
+
+// Your pose for the others: your horse goes with it.
+function myPose() {
+  return { ...playerPose(player), hs: horse ? horse.pose() : null };
+}
+
+// Other players' horses, from their poses.
+function updateHorsePuppets(dt) {
+  for (const [id, p] of others) {
+    const hs = p.visible && Array.isArray(p.pose?.hs) ? p.pose.hs : null;
+    let h = horsePuppets.get(id);
+    if (!hs) { horsePuppets.delete(id); continue; }
+    if (!h || h.coat !== hs[6]) horsePuppets.set(id, h = new HorsePuppet(Number.isInteger(hs[6]) ? hs[6] : 0));
+    h.set(hs);
+    h.update(dt);
+  }
+  for (const id of horsePuppets.keys()) if (!others.has(id)) horsePuppets.delete(id);
+}
+
+// --- The command block (admins: pause menu > COMMAND BLOCK) ---------------------
+
+const COMMANDS = [
+  ['HELP()', 'LISTS THE COMMANDS'],
+  ['ADDGOLD(N)', 'GIVES YOU N COINS (N<0 TAKES)'],
+  ['GHOST(USERNAME)', 'GHOST MODE ON/OFF FOR THEM: NO'],
+  ['', 'WALLS, UNSEEN, FLY WHERE YOU LOOK'],
+  ['', '(SPACE UP, C DOWN). GHOST() IS YOU'],
+]
+
+// Run a line typed into the command block: what it said back (lines).
+async function runCommand(line) {
+  if (account.role !== 'admin' && account.username) return ['ADMINS ONLY'];
+  const m = /^\s*([a-z]+)\s*\(\s*([^)]*?)\s*\)\s*;?\s*$/i.exec(line);
+  if (!m) return ['NOT A COMMAND. TRY HELP()'];
+  const name = m[1].toLowerCase(), arg = m[2];
+  if (name === 'help') return COMMANDS.map(([c, d]) => `${c.padEnd(16)}${d}`);
+  if (name === 'addgold') {
+    if (!/^[-+]?\d{1,6}$/.test(arg)) return ['ADDGOLD(N): N IS A WHOLE NUMBER'];
+    const n = parseInt(arg, 10), before = bag.coins;
+    bag.coins = Math.max(0, Math.min(99999, bag.coins + n));
+    return [`${bag.coins - before >= 0 ? 'ADDED' : 'TOOK'} ${Math.abs(bag.coins - before)} COINS. YOU HAVE ${bag.coins}.`];
+  }
+  if (name === 'ghost') {
+    const who = (arg || me()).toLowerCase();
+    if (!/^[a-z0-9_-]{3,16}$/.test(who)) return ['GHOST(USERNAME): THEIR USERNAME'];
+    if (who === me()) { toggleGhost(); return [`GHOST MODE ${player.ghost ? 'ON' : 'OFF'} FOR YOU`]; }
+    const there = [...others.values()].some((p) => p.username === who);
+    if (!there) return [`${who} IS NOT IN THIS WORLD NOW`];
+    if (host) host.command(who, { cmd: { c: 'ghost' }, by: me() });
+    else if (isGuest()) guest.sendCommand({ c: 'ghost' }, who);
+    return [`GHOST MODE SWITCHED FOR ${who}`];
+  }
+  return [`NO COMMAND ${name}(). TRY HELP()`];
+}
+
+function toggleGhost() {
+  player.ghost = !player.ghost;
+  if (player.ghost) { getUp(); say('GHOST MODE: FLY WHERE YOU LOOK, SPACE UP, C DOWN'); }
+  else { unstick(); say('GHOST MODE OFF'); }
+}
+
+// A command from another player's command block (through the host). Only
+// obeyed if the server says whoever sent it is an admin.
+async function remoteCommand(m) {
+  if (!m || typeof m !== 'object' || typeof m.to !== 'string') return;
+  if (host && m.to !== me()) { host.command(m.to, m); return; }
+  if (m.to !== me() || !await isAdmin(m.by)) return;
+  if (m.cmd?.c === 'ghost') {
+    toggleGhost();
+    say(`${String(m.by).toUpperCase()} ${player.ghost ? 'MADE YOU A GHOST: FLY WHERE YOU LOOK, SPACE UP, C DOWN' : 'ENDED YOUR GHOST MODE'}`);
+  }
+}
 
 // The prompt for what's in front of you, and lines of news.
 function drawPrompts() {
@@ -831,8 +1107,12 @@ const bagInfo = {
   about: (id) => itemAbout(id),
   get charName() { return current?.char?.name ?? 'YOU'; },
   get home() { return scene.map.places[player.spawn.place]?.name ?? 'WHERE YOU FIRST WOKE'; },
+  get time() {
+    return { clock: sky.clockText, part: sky.partOfDay, note: sky.night ? ['YOU CAN', 'SLEEP NOW'] : ['SLEEP FROM', 'SUNSET', '(18:00)'] };
+  },
   use: (id) => useItem(bag, id, {
     player, knowledge, map: scene.map,
+    pitchTent,
     lightTorch: () => { torch = 300; },
     cleanse: () => cleanse?.() ?? null,
   }),
@@ -1112,7 +1392,13 @@ function frame(now) {
     const worldTargets = pocket && !asGuest ? [...npcs, ...remoteList] : null;
     const otherCol = otherColliders();
     const npcCol = asGuest && !pocket ? [...npcPuppets.values()].filter((p) => p.visible && !p.pose.dead && !(p.pose.fa > 0.5)).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.3 })) : cast.filter((n) => !n.lying).map((n) => n.collider);
-    player.update(dt, land.colliders.concat(npcCol, otherCol));
+    player.update(dt, land.colliders.concat(npcCol, otherCol, tentColliders(player.x, player.z)));
+    sleeping(dt, asGuest);
+    // Your horse follows you about (but waits outside, and while you're away
+    // down a dungeon or up in the sky); everyone else's goes where they say.
+    // (Left waiting a long way off, it just stands there till you come back.)
+    if (horse && !pocket && !(horse.waiting && Math.hypot(horse.x - player.x, horse.z - player.z) > 80)) horse.update(dt, player, indoors(), horseColliders);
+    updateHorsePuppets(dt);
     if (pocket) pocket.contain(player); else keepInside(player);
     playerCollider.x = player.x;
     playerCollider.z = player.z;
@@ -1155,7 +1441,7 @@ function frame(now) {
   if (netTimer >= NET_RATE) {
     netTimer = 0;
     if (host) hostTick();
-    if (asGuest) guest.sendPose({ ...playerPose(player), pz: menu.active ? 1 : 0 });
+    if (asGuest) guest.sendPose({ ...myPose(), pz: menu.active ? 1 : 0 });
   }
 
   // Aiming the bow from the free view borrows the shoulder view.
@@ -1192,6 +1478,13 @@ function frame(now) {
   renderer.clear();
   if (!pocket?.dark) sky.drawHeavens(renderer);
   for (const obj of land.objects) renderer.drawMesh(obj, worldModel);
+  if (!pocket) {
+    // Tents, horses.
+    const far = renderer.fog.far + 6;
+    for (const t of Object.values(changes.tents)) if (Math.abs(t[0] - eye[0]) < far && Math.abs(t[1] - eye[2]) < far) drawTent(renderer, t);
+    if (horse && Math.hypot(horse.x - eye[0], horse.z - eye[2]) < far) horse.draw(renderer);
+    for (const h of horsePuppets.values()) if (Math.hypot(h.x - eye[0], h.z - eye[2]) < far) h.draw(renderer);
+  }
   if (asGuest && !pocket) for (const p of npcPuppets.values()) p.draw(renderer, eye);
   else for (const npc of seen) npc.draw(renderer, eye);
   for (const p of others.values()) p.draw(renderer, eye);
@@ -1203,6 +1496,7 @@ function frame(now) {
   player.flames.draw(renderer);
   if (!pocket?.dark) sky.drawRain(renderer, eye, paused ? 0 : dt);
   whiteout(wonders.whiteout);
+  drawSleep();
   for (const p of others.values()) p.label(renderer);
   if (!menu.active) hud.draw(renderer, player, seen);
   if (!menu.active) drawPrompts();
@@ -1289,4 +1583,5 @@ window.__w3dg = {
     player.frozen = false;
   },
   mapView, gameMenu, openGameMenu, closeGameMenu,
+  get horse() { return horse; }, buyHorse, pitchTent, packTent, trySleep, getUp, bedsNear, runCommand, findUse, talk, bagInfo,
   player, renderer, get scene() { return scene; }, sky, get npcs() { return npcs; }, get society() { return society; }, get pocket() { return pocket; }, get secrets() { return secrets; }, get changes() { return changes; }, get monsters() { return monsters; }, wonders, bag, teleport, use, enterPocket, leavePocket, pocketFor, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; }, setCam: (c) => { testCam = c; } };

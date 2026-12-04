@@ -170,7 +170,10 @@ smith, innkeeper, priest, guard, merchant, lord...), a home and a bed, a
 workplace, a good or bad heart, and what they wear. Through the day they
 follow a routine (`src/life.js`): up at dawn, to work, to the square or the
 tavern, home to bed; guards walk their rounds and some keep the night
-watch; rain sends folk indoors. Only the people near a player are walking
+watch; rain sends folk indoors. Asleep in bed they lie still: they don't
+turn to look at you, don't talk, and don't see anything (a hostile one
+won't spot you). Only a blow wakes them, and then they act on it the way
+their temper says (the weak run, fighters turn on you). Only the people near a player are walking
 about at any time (`src/society.js`), so a town costs nothing until you're
 in it. The temper rules still hold: children and most townsfolk are weak
 and run when hit, fighters (guards, smiths, hunters) are defensive.
@@ -186,6 +189,32 @@ other players), and with traders, smiths, innkeepers and priests, **TRADE**
 (buy and sell) and, at the inn, **A BED FOR THE NIGHT** (heals you, and you
 wake there after dying). E also reads a signpost.
 
+### Sleeping, tents and horses
+
+From **sunset (18:00) to sunrise (06:00)** you can sleep: E at any bed
+that nobody in town sleeps in (a dead person's bed is free; anyone else's
+just says whose it is), or in your tent. The screen goes dark and the night
+passes: you wake at sunrise, rested (health, stamina and mana full). With
+others in the world, **the night only passes once everyone in it is
+asleep** (it says how many are); until then you lie there, and E gets you
+up again. A blow wakes you. In a bed in town something hostile can still
+find you; in a tent, nothing can. The world's clock is then that much
+further on for good (it's kept with the world's changes). The MAP tab
+shows the time of day and whether you can sleep yet.
+
+A **tent** (traders, merchants and innkeepers sell them) is pitched from
+the BAG wherever you stand on open ground, outdoors. E at it: **SLEEP IN
+IT** or **PACK IT UP** (back into your bag). One tent up each; it stays
+where you left it, and everyone in the world sees it.
+
+A **horse** (stablehands, traders and merchants, 120 coins) follows you
+about: walking close behind, trotting or galloping to catch up, and
+turning up beside you if it gets left far behind. It won't come indoors,
+down a dungeon or up to a sky island: it waits outside and comes on when
+you come out. E at it: **WAIT HERE** / **FOLLOW ME**. It's kept in your
+save, and the others in the world see it (your browser runs it and sends
+where it is with your pose).
+
 ### Finding your way
 
 You start in a village picked at random, knowing nothing else. The map
@@ -199,7 +228,7 @@ other.
 ### Bag
 
 The BAG tab holds your coins (15 to start) and things: bread, stew and ale,
-healing draughts, mana tonics, holy water, torches, maps, and what you take
+healing draughts, mana tonics, holy water, torches, tents, maps, and what you take
 off the things you kill (pelts, silk, bone charms, rings, void shards...),
 which traders buy. Use things from there.
 
@@ -233,10 +262,27 @@ Townsfolk's rumours (ANY NEWS?) are how you hear of all of it.
 
 The land, its towns and people all come from the seed, so a world's save
 only holds what players changed (`src/changes.js`): who's been killed and
-when, which curses were lifted, which hoards emptied. Whoever is running
+when, which curses were lifted, which hoards emptied, where everyone's
+tent stands, and how far the clock has been moved on by sleeping. Whoever is running
 the world keeps it, passes it to everyone who joins, and saves it to the
 server (`wchanges/<world id>` in R2, beside the world) every 30 s or so
 when something changed; guests send their changes to them.
+
+## Admin: the command block
+
+Admins get a **COMMAND BLOCK** in the pause menu: type a command and
+Enter (or RUN; on a gamepad, A on the box for the letter grid, which has
+the brackets). Commands, upper or lower case:
+
+- `help()`: lists the commands.
+- `addGold(n)`: gives you n coins (a negative n takes them).
+- `ghost(username)`: switches ghost mode on or off for that player (in
+  the world with you), or `ghost()` for yourself. A ghost goes through
+  anything, the NPCs and monsters can't see them, and they fly: forward
+  is wherever the camera looks, up and down included (Space goes straight
+  up, C straight down). For someone else, the command goes through
+  whoever runs the world, and their browser asks the server
+  (`GET /auth/role`) that the sender really is an admin before obeying.
 
 ## Controls (test scene)
 
@@ -369,5 +415,6 @@ start a fight between NPCs.
 - `src/talk.js`, `src/items.js`, `src/knowledge.js`: talking and trading, the bag, what you know of the map
 - `src/secrets.js`, `src/monsters.js`, `src/beasts.js`, `src/pocket.js`, `src/wonders.js`: the world's dangers and secrets, monsters and their bodies, dungeons and sky islands, and the strange things out there
 - `src/changes.js`: what players changed in the world (the world's save)
+- `src/horse.js`, `src/tent.js`: horses (their bodies, following you, other players' horses) and tents
 - `src/worlds.js`: talking to the server about worlds and the characters in them
 - `src/main.js`: game loop, HUD and effect toggles, going into a world (hosting or joining)

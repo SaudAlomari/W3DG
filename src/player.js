@@ -16,6 +16,14 @@
 // The player has health, stamina and mana (see combat.js). Getting hit
 // flashes the screen and staggers you; at 0 health you fall, and after
 // RESPAWN seconds you get up again back at the spawn point.
+//
+// Sleeping (main.js decides where and when): you lie down on a bed or in
+// your tent and stay there until you wake (at sunrise, or by getting up).
+// A blow wakes you. Asleep in a tent, nothing can find you (`hidden`).
+//
+// Ghost mode (the admin's ghost() command): nothing stops you and the NPCs
+// can't see you. You fly: forward is wherever the camera looks, up or down
+// included (Space / C also go straight up and down).
 
 import { groundY } from './terrain.js';
 import { resolveCircle } from './collide.js';
@@ -77,6 +85,10 @@ export class Player {
     this.push = [0, 0];     // knockback, metres per second
     this.dead = 0;          // seconds since dying (0 while alive)
     this.fall = 0;          // 0..1 toppling over
+    this.sleep = null;      // asleep: { x, z, a, lift, tent, out: { x, z } } (see liedown)
+    this.lie = 0;           // 0..1 lying down to sleep
+    this.ghost = false;     // ghost mode: fly through anything, unseen
+    this.alt = 0;           // metres above the ground (flying as a ghost)
     this.equip(WEAPONS[0]);
     this.heading = this.yaw + Math.PI;
     this.walk = 0;          // idle/walk blend
@@ -149,7 +161,7 @@ export class Player {
   // weapon's controller. `quiet` lets go without firing (e.g. the window
   // lost focus). Right click cancels any aim, then blocks while held.
   primaryDown() {
-    if (!this.alive) return;
+    if (!this.alive || this.sleep) return;
     this.primary = true;
     this.control.down(this);
   }
@@ -160,7 +172,7 @@ export class Player {
   }
 
   secondaryDown() {
-    if (!this.alive) return;
+    if (!this.alive || this.sleep) return;
     this.secondary = true;
     this.control.cancel(this);
   }
@@ -188,8 +200,31 @@ export class Player {
 
   get alive() { return this.stats.alive; }
 
+  // Lie down to sleep at `spot`: { x, z, a (way the body lies), lift (bed
+  // height), tent, out (where to stand when you get up) }.
+  liedown(spot) {
+    this.primaryUp(true);
+    this.secondary = false;
+    this.equip(this.weapon);
+    this.sleep = { ...spot };
+    this.x = spot.x; this.z = spot.z;
+    this.heading = spot.a;
+  }
+
+  // Get up (woken, or by choice): step out beside the bed / tent.
+  wake() {
+    if (!this.sleep) return;
+    const out = this.sleep.out;
+    this.sleep = null;
+    if (out) { this.x = out.x; this.z = out.z; }
+  }
+
+  // Unseen: a ghost, or asleep in a tent.
+  get hidden() { return this.ghost || (!!this.sleep?.tent && this.lie > 0.5); }
+
   // A blow landed (see combat.js strike): flash, stagger, get knocked back.
   onHit(hit) {
+    if (this.sleep) this.wake();
     const k = hit.blocked ? 0.3 : 1;
     this.hurt = Math.max(this.hurt, hit.amount > 0 ? 0.35 + Math.min(0.5, hit.amount / 40) : 0.15);
     this.flinch = Math.max(this.flinch, (hit.kind === 'flame' ? 0.5 : 0.9) * k);
@@ -244,6 +279,13 @@ export class Player {
     this.hurt = Math.max(0, this.hurt - dt * 1.6);
     this.control.update(dt, this);
     this.blockAmt = approach(this.blockAmt, this.blocking ? 1 : 0, 14, dt);
+    // Asleep: lie still where you lay down.
+    this.lie = approach(this.lie, this.sleep ? 1 : 0, this.sleep ? 2 : 4, dt);
+    if (this.sleep) {
+      this.x = this.sleep.x; this.z = this.sleep.z; this.heading = this.sleep.a;
+      this.walk = approach(this.walk, 0, 7, dt);
+      return;
+    }
     if (this.dead) {
       this.dead += dt;
       this.fall = Math.min(1, this.fall + dt * 1.6);
@@ -278,7 +320,22 @@ export class Player {
     if (!fwd && !side && pad) { fwd = pad.fwd; side = pad.side; }
 
     const moving = fwd !== 0 || side !== 0;
-    if (moving) {
+    if (this.ghost) {
+      // Flying: along the camera's aim (up and down too), through anything.
+      let up = (k.has('Space') ? 1 : 0) - (k.has('KeyC') || k.has('ControlLeft') ? 1 : 0);
+      if (moving || up) {
+        const speed = (running ? RUN * 2.5 : WALK * 2.5) * dt;
+        const f = this.forward(), sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
+        const len = Math.max(1, Math.hypot(fwd, side));
+        const dx = (f[0] * fwd + cy * side) / len * speed, dz = (f[2] * fwd - sy * side) / len * speed;
+        const dy = (f[1] * fwd) / len * speed + up * speed * 0.7;
+        const y = groundY(this.x, this.z) + this.alt + dy;
+        this.x += dx; this.z += dz;
+        this.alt = Math.max(0, Math.min(400, y - groundY(this.x, this.z)));
+        if (this.view === 'free') this.turnBody(Math.atan2(dx, dz), dt);
+      }
+      this.bob = 0;
+    } else if (moving) {
       const len = Math.hypot(fwd, side);
       const speed = (running ? RUN : WALK) * slowed * dt * Math.min(1, len) / len;
       const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
@@ -297,6 +354,7 @@ export class Player {
       // Free third person: the body turns to face the way it's moving.
       if (this.view === 'free') this.turnBody(Math.atan2(dx, dz), dt);
     } else {
+      if (this.alt > 0) this.alt = Math.max(0, this.alt - dt * 12); // out of ghost mode: down you come
       // Ease the bob back to rest.
       this.bob += (Math.round(this.bob / Math.PI) * Math.PI - this.bob) * Math.min(1, dt * 8);
     }
@@ -312,7 +370,7 @@ export class Player {
     // Animation, driven by distance actually covered so feet don't slide
     // along walls.
     const moved = Math.hypot(this.x - ox, this.z - oz);
-    this.walk = approach(this.walk, moved > 0.3 * dt ? 1 : 0, 7, dt);
+    this.walk = approach(this.walk, moved > 0.3 * dt && !this.ghost ? 1 : 0, 7, dt);
     this.run = approach(this.run, running && moved > 0.3 * dt ? 1 : 0, 5, dt);
     const stride = STRIDE_WALK + (STRIDE_RUN - STRIDE_WALK) * this.run;
     this.phase += (moved / stride) * Math.PI;
@@ -332,13 +390,13 @@ export class Player {
   // behind the eye (see FP_BACK); `hideHead` leaves the head out when the
   // camera is inside it.
   draw(renderer, firstPerson = 0, hideHead = false, eye = null) {
-    renderer.drawMesh(blobShadow(), translationXZ(this.x, this.z));
+    if (this.alt < 0.3 && this.lie < 0.5) renderer.drawMesh(blobShadow(), translationXZ(this.x, this.z));
     this.character.pose({
       walk: this.walk, run: this.run, phase: this.phase, time: this.time,
       headYaw: this.headYaw, headPitch: -this.pitch * 0.45, seed: this.look.seed,
       attack: this.attack, weapon: this.weapon.pose, block: this.blockAmt,
       aim: this.aimAmt, draw: this.drawAmt, fire: this.control.heat, aimPitch: this.pitch,
-      side: this.control.side, flinch: this.flinch * 0.7, fall: this.fall,
+      side: this.control.side, flinch: this.flinch * 0.7, fall: Math.max(this.fall, this.lie),
     });
     // First person: swing the bow arm a little further left, so the bow
     // sits beside the reticle instead of over it.
@@ -356,26 +414,30 @@ export class Player {
     const lean = 0.5 * (0.06 + 0.16 * this.run) * this.walk;
     const back = firstPerson * (FP_BACK + FP_BACK_DOWN * down * down * down + lean);
     const bx = this.x - Math.sin(this.heading) * back, bz = this.z - Math.cos(this.heading) * back;
-    this.character.draw(renderer, bx, bz, this.heading, groundY(this.x, this.z), hideHead ? NO_HEAD : null);
+    this.character.draw(renderer, bx, bz, this.heading, this.footY, hideHead ? NO_HEAD : null);
     if (this.weapon.strung) this.nock = drawBowString(renderer, this.character, this.control, eye ?? this.eye());
     this.muzzle = this.weapon.beam ? transformPoint(this.character.joint.held.world, GLOVE_TIP) : null;
   }
 
   // Push the player out of anything it overlaps (see collide.js).
   resolve(colliders) {
-    resolveCircle(this, RADIUS, colliders);
+    if (!this.ghost) resolveCircle(this, RADIUS, colliders);
   }
 
   // Head position. `thirdBlend` (0..1) fades out the head bob, which only
   // makes sense when looking out of your own eyes.
   // Dead: the head goes down and back with the body as you topple (in
   // first person you end up on your back, looking up into the fog).
+  // Where your feet are: the ground, a bed under you, or the air (ghost).
+  get footY() { return groundY(this.x, this.z) + this.alt + this.lie * (this.sleep?.lift ?? 0); }
+
   eye(thirdBlend = 0) {
-    const e = this.fall * this.fall * (1 - thirdBlend);
+    const fall = Math.max(this.fall, this.lie);
+    const e = fall * fall * (1 - thirdBlend);
     const back = 0.75 * e;
     return [
       this.x - Math.sin(this.heading) * back,
-      groundY(this.x, this.z) + EYE_HEIGHT * this.size - (EYE_HEIGHT * this.size - 0.25) * e + Math.sin(this.bob) * 0.035 * (1 - thirdBlend),
+      this.footY + EYE_HEIGHT * this.size - (EYE_HEIGHT * this.size - 0.25) * e + Math.sin(this.bob) * 0.035 * (1 - thirdBlend),
       this.z - Math.cos(this.heading) * back,
     ];
   }

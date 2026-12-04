@@ -92,7 +92,8 @@ export class Wonders {
     this.roll -= dt;
     if (this.roll <= 0) {
       this.roll = TAKEN_ROLL;
-      if (!this.night || this.ctx.talking()) return;
+      // (Not a ghost, or asleep in a tent: they can't find you.)
+      if (!this.night || this.ctx.talking() || player.hidden) return;
       const near = world.map.nearest(player.x, player.z, ['village', 'city']);
       if (near && Math.hypot(near.x - player.x, near.z - player.z) < near.r + 140) return;
       const b = world.biomeAt(player.x, player.z);

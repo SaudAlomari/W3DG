@@ -196,7 +196,8 @@ export class GameMenu {
     return true;
   }
 
-  // `info`: { bag, map, name, home, knowledge, use(id) } for the CHARACTER and BAG tabs.
+  // `info`: { bag, map, name, home, knowledge, use(id) } for the CHARACTER and
+  // BAG tabs, and `time` ({ clock, part, note: [lines] }) for the MAP tab.
   draw(renderer, world, player, dt, { pad = false, touch = false, info = null } = {}) {
     this.info = info;
     if (!this.open) return;
@@ -238,6 +239,15 @@ export class GameMenu {
     const t = TABS[this.tab];
     if (t.id === 'map') {
       this.mapView.draw(renderer, world, player, dt, info?.knowledge);
+      // The time of day, in the space left of the map.
+      const tm = info?.time;
+      if (tm) {
+        const x = (MAP_BOX.x - 2) / 2;
+        text(renderer, 'TIME', x, MAP_BOX.y + 4, 1, C.dim, { align: 'center' });
+        text(renderer, tm.clock, x, MAP_BOX.y + 15, 2, C.hi, { align: 'center' });
+        text(renderer, tm.part, x, MAP_BOX.y + 34, 1, C.head, { align: 'center' });
+        if (tm.note) tm.note.forEach((l, i) => text(renderer, l, x, MAP_BOX.y + 50 + i * 10, 1, C.dim, { align: 'center' }));
+      }
     } else if (t.id === 'bag' && info) {
       this.drawBag(renderer, info, pad, touch, dt);
     } else if (t.id === 'character' && info) {

@@ -39,7 +39,7 @@ export const JOBS = {
   innkeeper: { title: 'INNKEEPER', at: 'tavern', sells: true, late: true },
   priest: { title: 'PRIEST', at: 'chapel', sells: true },
   miller: { title: 'MILLER', at: 'mill' },
-  stablehand: { title: 'STABLEHAND', at: 'stable' },
+  stablehand: { title: 'STABLEHAND', at: 'stable', sells: true },
   merchant: { title: 'MERCHANT', at: 'stall', sells: true },
   trader: { title: 'TRADER', at: 'hall', sells: true },
   guard: { title: 'GUARD', at: 'guard', fights: 'sword', guard: true },

@@ -199,6 +199,9 @@ export class NPC {
   // Can we see `who`? Close enough, roughly in front, nothing tall in
   // between (crates, rubble and the like are seen over).
   sees(who, colliders) {
+    // Asleep in bed: blind to the world. Hidden (a ghost, or asleep in a
+    // tent): not there to see.
+    if ((this.lying ?? 0) > 0.3 || who.hidden) return false;
     const dx = who.x - this.x, dz = who.z - this.z, d = Math.hypot(dx, dz);
     if (d > SIGHT) return false;
     if (d > 2.5 && Math.abs(wrap(Math.atan2(dx, dz) - this.heading)) > SIGHT_ARC) return false;
@@ -239,14 +242,17 @@ export class NPC {
     if (this.foe) {
       const d = Math.hypot(this.foe.x - this.x, this.foe.z - this.z);
       this.lost = this.sees(this.foe, staticColliders) || d < 3 ? 0 : this.lost + dt;
-      if (!this.foe.alive || d > GIVE_UP || this.lost > LOST_TIME) this.calm();
+      if (!this.foe.alive || this.foe.hidden || d > GIVE_UP || this.lost > LOST_TIME) this.calm();
     }
+    // Asleep (lying in bed): no looking round, no turning to whoever walks
+    // by, no talking. Only a blow wakes them (onHit).
+    const asleep = (this.lying ?? 0) > 0 && !this.foe && !this.threat;
     if (this.temper === 'hostile' && !this.foe && player.alive && this.sees(player, staticColliders)) this.engage(player);
 
     const px = player.x - this.x, pz = player.z - this.z;
     const playerDist = Math.hypot(px, pz);
     const toPlayer = wrap(Math.atan2(px, pz) - this.heading);
-    this.watching = !this.foe && player.alive && playerDist < (this.watching ? NOTICE + 0.8 : NOTICE);
+    this.watching = !asleep && !this.foe && player.alive && !player.hidden && playerDist < (this.watching ? NOTICE + 0.8 : NOTICE);
 
     let desired = this.heading, speed = 0, turnRate = TURN_SPEED, running = false;
     // Running away (weak): straight away from the threat, sidestepping
@@ -266,7 +272,7 @@ export class NPC {
     } else if (this.foe) {
       ({ desired, speed, running } = this.fight(dt, staticColliders));
       turnRate = FIGHT_TURN;
-    } else if (this.talking) {
+    } else if (this.talking && !asleep) {
       // Someone's talking to us: stand and face them.
       desired = Math.atan2(this.talking.x - this.x, this.talking.z - this.z);
       this.watching = false;
@@ -370,7 +376,7 @@ export class NPC {
     } else if (this.watching) {
       lookYaw = Math.max(-1, Math.min(1, toPlayer));
       lookPitch = -Math.atan2(player.eye()[1] - groundY(this.x, this.z) - 1.65, playerDist) * 0.6;
-    } else if (this.state === 'idle') {
+    } else if (this.state === 'idle' && !this.lying) {
       lookYaw = Math.sin(this.time * 0.45) * Math.sin(this.time * 0.17 + this.seed) * 0.9;
       lookPitch = 0.05 * Math.sin(this.time * 0.3);
     }

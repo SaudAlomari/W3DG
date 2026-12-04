@@ -21,7 +21,7 @@ import { groundY } from './terrain.js';
 import { nearestOnBox } from './collide.js';
 
 // Is (x, z) under a ceiling ({ x0, z0, x1, z1 } or turned: { x, z, hx, hz, c, s })?
-function underCeiling(c, x, z) {
+export function underCeiling(c, x, z) {
   if (c.hx === undefined) return x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1;
   const dx = x - c.x, dz = z - c.z;
   return Math.abs(dx * c.c + dz * c.s) < c.hx && Math.abs(-dx * c.s + dz * c.c) < c.hz;

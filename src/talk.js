@@ -19,7 +19,7 @@
 
 import { text, textWidth, rgb } from './font.js';
 import { JOBS, title } from './people.js';
-import { ITEMS, itemName } from './items.js';
+import { ITEMS, itemName, HORSE_PRICE } from './items.js';
 import { direction, howFar, HEARD } from './knowledge.js';
 
 const W = 320, H = 240;
@@ -86,7 +86,18 @@ export class Talk {
     this.ctx = ctx;
     this.open = true;
     if (ctx.sign) return this.readSign(ctx.sign);
+    if (ctx.panel) return this.showPanel(ctx.panel);
     this.menu(greeting(ctx));
+  }
+
+  // Not a person: a few things to do with something (your tent, your
+  // horse). `p`: { title, said, options: [{ label, act }] }; picking one
+  // closes the panel, then does it.
+  showPanel(p) {
+    this.who = p.title;
+    this.lines = wrap(p.said, 50).slice(0, 5);
+    this.options = p.options.map((o) => ({ ...o, act: () => { this.close(); o.act(); } }));
+    this.sel = 0;
   }
 
   close() {
@@ -149,6 +160,19 @@ export class Talk {
     const wares = shopWares(p, ctx.map);
     const opts = [];
     for (const id of wares) {
+      if (id === 'horse') {
+        // Not for the bag: it follows you about (horse.js).
+        const cost = price(ctx, HORSE_PRICE), have = ctx.hasHorse?.();
+        opts.push({ label: have ? 'A HORSE (YOU HAVE ONE)' : 'BUY A HORSE', right: `${cost}`, dim: have || bag.coins < cost, act: () => {
+          if (have || bag.coins < cost || !ctx.buyHorse) return;
+          bag.coins -= cost;
+          ctx.buyHorse();
+          ctx.changed?.();
+          this.shopSaid = pick(ctx.tick(), ['SHE IS YOURS. SHE WILL FOLLOW YOU.', 'A GOOD BEAST. FEED HER WELL.', 'TAKE CARE OF HIM.']);
+          this.shop();
+        } });
+        continue;
+      }
       const cost = price(ctx, id.startsWith('map:') ? 30 : ITEMS[id].price);
       opts.push({ label: `BUY ${itemName(id, ctx.map)}`, right: `${cost}`, dim: bag.coins < cost, act: () => {
         if (bag.coins < cost) return;
@@ -234,14 +258,15 @@ function price(ctx, base) {
 function shopWares(p, map) {
   const region = map.places[p.place].region;
   switch (p.job) {
-    case 'innkeeper': return ['bread', 'stew', 'ale', `map:${region}`];
+    case 'innkeeper': return ['bread', 'stew', 'ale', 'tent', `map:${region}`];
+    case 'stablehand': return ['horse'];
     case 'smith': return ['torch', 'bread'];
     case 'priest': return ['draught', 'tonic', 'holywater'];
     default: {
       // Traders and merchants: potions, torches, and maps of this region and
       // the ones round about.
       const near = map.regions.map((r, i) => [Math.hypot(r.x - map.places[p.place].x, r.z - map.places[p.place].z), i]).sort((a, b) => a[0] - b[0]).slice(0, 3).map(([, i]) => `map:${i}`);
-      return ['draught', 'tonic', 'torch', ...near];
+      return ['draught', 'tonic', 'torch', 'tent', 'horse', ...near];
     }
   }
 }

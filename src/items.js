@@ -6,7 +6,8 @@
 //
 // Food and drink put back health, stamina or mana. Holy water lifts a
 // curse from a place (use it there). A torch lights the dark round you
-// for a few minutes. Pelts, charms, shards and such are worth money to
+// for a few minutes. A tent is pitched where you stand (use it), and
+// packed up again from the tent itself (E). Pelts, charms, shards and such are worth money to
 // traders and smiths.
 
 export const ITEMS = {
@@ -17,6 +18,7 @@ export const ITEMS = {
   tonic: { name: 'MANA TONIC', price: 15, use: { mana: 100 }, about: 'TINGLES. PUTS BACK YOUR MANA.' },
   holywater: { name: 'HOLY WATER', price: 25, about: 'LIFTS A CURSE. USE IT IN A CURSED PLACE.' },
   torch: { name: 'TORCH', price: 4, about: 'LIGHT FOR DARK PLACES, A FEW MINUTES.' },
+  tent: { name: 'TENT', price: 25, about: 'USE IT TO PITCH IT. SLEEP IN IT SAFELY ANYWHERE.' },
   pelt: { name: 'WOLF PELT', worth: 6, about: 'A TRADER WILL BUY IT.' },
   silk: { name: 'SPIDER SILK', worth: 9, about: 'STRONG AND STICKY. WORTH SOMETHING.' },
   bone: { name: 'BONE CHARM', worth: 5, about: 'TAKEN FROM THE RISEN DEAD.' },
@@ -29,6 +31,7 @@ export const ITEMS = {
 };
 
 export const START_COINS = 15;
+export const HORSE_PRICE = 120;   // horses aren't carried: they follow you (horse.js)
 
 export function itemName(id, map) {
   if (id.startsWith('map:')) return `MAP: ${map?.regions[+id.slice(4)]?.name ?? 'A REGION'}`;
@@ -92,6 +95,11 @@ export function useItem(bag, id, ctx) {
     bag.take(id);
     ctx.lightTorch();
     return 'YOU LIGHT A TORCH';
+  }
+  if (id === 'tent') {
+    const r = ctx.pitchTent();
+    if (r.ok) bag.take(id);
+    return r.said;
   }
   if (id === 'holywater') {
     const r = ctx.cleanse();
