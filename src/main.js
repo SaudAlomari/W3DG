@@ -1098,6 +1098,8 @@ const COMMANDS = [
   ['GHOST(USERNAME)', 'GHOST MODE ON/OFF FOR THEM: NO'],
   ['', 'WALLS, UNSEEN, FLY WHERE YOU LOOK'],
   ['', '(SPACE UP, C DOWN). GHOST() IS YOU'],
+  ['UNLOCKMAP()', 'SHOWS YOU THE WHOLE MAP: ALL LAND'],
+  ['', 'AND EVERY PLACE (KEPT IN YOUR SAVE)'],
 ]
 
 // Run a line typed into the command block: what it said back (lines).
@@ -1122,6 +1124,12 @@ async function runCommand(line) {
     if (host) host.command(who, { cmd: { c: 'ghost' }, by: me() });
     else if (isGuest()) guest.sendCommand({ c: 'ghost' }, who);
     return [`GHOST MODE SWITCHED FOR ${who}`];
+  }
+  if (name === 'unlockmap') {
+    if (arg) return ['UNLOCKMAP() TAKES NOTHING IN THE BRACKETS'];
+    const n = knowledge.unlockAll();
+    const saved = await saveGame();
+    return [`THE WHOLE MAP IS YOURS: ${scene.map.places.length} PLACES (${n} NEW).`, saved ? 'SAVED.' : 'IT SAVES WITH YOUR NEXT SAVE.'];
   }
   return [`NO COMMAND ${name}(). TRY HELP()`];
 }
