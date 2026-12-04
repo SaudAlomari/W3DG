@@ -10,6 +10,7 @@
 // arrows and fire into flames, for the player and the NPCs alike.
 
 import './cursor.js'; // hides the pointer while a gamepad is used
+import { startInputDebug } from './inputdebug.js';
 import { Renderer } from './renderer.js';
 import { perspective, lookAt, identity } from './math.js';
 import { World, setWorld, groundY, seedFromId, WORLD_HALF } from './terrain.js';
@@ -1130,6 +1131,7 @@ const COMMANDS = [
   ['', '(SPACE UP, C DOWN). GHOST() IS YOU'],
   ['UNLOCKMAP()', 'SHOWS YOU THE WHOLE MAP: ALL LAND'],
   ['', 'AND EVERY PLACE (KEPT IN YOUR SAVE)'],
+  ['DEBUGINPUT()', 'SHOWS WHAT BUTTONS THE PAGE GETS'],
 ]
 
 // Run a line typed into the command block: what it said back (lines).
@@ -1155,6 +1157,7 @@ async function runCommand(line) {
     else if (isGuest()) guest.sendCommand({ c: 'ghost' }, who);
     return [`GHOST MODE SWITCHED FOR ${who}`];
   }
+  if (name === 'debuginput') { startInputDebug(); return ['INPUT CHECK IS UP (TOP RIGHT)']; }
   if (name === 'unlockmap') {
     if (arg) return ['UNLOCKMAP() TAKES NOTHING IN THE BRACKETS'];
     const n = knowledge.unlockAll();
