@@ -4,15 +4,18 @@
 APK="$1"; OUT="$2"; mkdir -p "$OUT"
 exec > >(tee "$OUT/script.log") 2>&1
 set -x
-# Wait until the TV home screen is really up.
-for i in $(seq 1 60); do [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break; sleep 5; done
-sleep 20
+ready() {  # until Android's services answer (adb root can restart them)
+  for i in $(seq 1 90); do
+    adb shell pm path android 2>/dev/null | grep -q package: && [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && return
+    sleep 5
+  done
+}
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PKG=io.github.saudalomari.w3dg
 log() { echo "$*" | tee -a "$OUT/result.txt"; }
 shot() { adb exec-out screencap -p > "$OUT/$1.png"; }
 
-adb root; sleep 5; adb wait-for-device
+ready; adb root; sleep 10; adb wait-for-device; ready; sleep 20
 adb logcat -G 16M
 adb shell settings put global stay_on_while_plugged_in 7
 adb shell input keyevent WAKEUP
