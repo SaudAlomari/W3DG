@@ -636,8 +636,10 @@ export class Character {
   //   aimPitch  radians the aim is above the horizon
   //   side    bare hands: which fist is punching (0 right, 1 left)
   //   fall    0..1, dead: toppled over backwards onto the ground
+  //   ride    0..1, sitting astride a horse (knees out round its barrel,
+  //           shins down its sides); `run` then leans you into a gallop
   pose({ walk = 0, run = 0, phase = 0, time = 0, headYaw = 0, headPitch = 0, seed = 0, attack = -1, flinch = 0,
-    weapon = 'sword', block = 0, aim = 0, draw = 0, fire = 0, aimPitch = 0, side = 0, fall = 0 }) {
+    weapon = 'sword', block = 0, aim = 0, draw = 0, fire = 0, aimPitch = 0, side = 0, fall = 0, ride = 0 }) {
     const j = this.joint, idle = 1 - walk;
     const r = run * walk;
     const s = Math.sin(phase), c = Math.cos(phase);
@@ -674,6 +676,26 @@ export class Character {
 
     // Head: counter the torso twist so the gaze stays steady, then look.
     j.head.rot = [headPitch + 0.02 * breathe * idle - 0.04 * walk - 0.12 * r, headYaw - j.torso.rot[1] - j.hips.rot[1], 0];
+
+    // In the saddle: thighs forward and out round the horse, shins hanging
+    // down its sides, feet in the stirrups. Leaning in at a gallop.
+    if (ride > 0) {
+      const m = (a, b) => a * (1 - ride) + b * ride;
+      j.thighL.rot = [m(j.thighL.rot[0], -1.2), 0, m(j.thighL.rot[2], 0.5)];
+      j.thighR.rot = [m(j.thighR.rot[0], -1.2), 0, m(j.thighR.rot[2], -0.5)];
+      j.shinL.rot = [m(j.shinL.rot[0], 1.45), 0, m(0, -0.3)];
+      j.shinR.rot = [m(j.shinR.rot[0], 1.45), 0, m(0, 0.3)];
+      j.footL.rot = [m(j.footL.rot[0], -0.2), 0, 0];
+      j.footR.rot = [m(j.footR.rot[0], -0.2), 0, 0];
+      j.hips.lift *= 1 - ride;
+      j.hips.rot = j.hips.rot.map((v) => v * (1 - ride));
+      j.torso.rot[0] += (0.05 + 0.22 * run) * ride;
+      // Hands low in front, on the reins (a weapon's stance takes over below).
+      j.armL.rot = [m(j.armL.rot[0], -0.45), 0, m(j.armL.rot[2], 0.12)];
+      j.armR.rot = [m(j.armR.rot[0], -0.45), 0, m(j.armR.rot[2], -0.12)];
+      j.foreL.rot = [m(j.foreL.rot[0], -0.75), 0, 0];
+      j.foreR.rot = [m(j.foreR.rot[0], -0.75), 0, 0];
+    }
 
     // Holding something: the arms come up into a stance for that weapon
     // (only a little of the walk swing left), and attacks, aiming and the

@@ -3,8 +3,15 @@
 // you can say or do. The world keeps going (the person you're talking to
 // stops and faces you).
 //
-// Pick with up / down (W S, arrows, D-pad) then E, Enter or A; or click
-// or tap a line. Esc, B or LEAVE closes it; so does walking off.
+// Pick with up / down (W S, arrows, D-pad, left stick) then E, Enter or A;
+// or click or tap a line. Esc, B or LEAVE closes it; so does walking off.
+//
+// Each choice is a tall row (ROW pixels, easy to hit with a thumb). The
+// panel stays about the size it would be with short rows, so only about
+// half the choices show at once: the list scrolls. Swipe it with a finger,
+// turn the mouse wheel over it, or just move down it (the keys, D-pad,
+// stick): it follows the choice you're on. A bar on the right shows where
+// you are in it.
 //
 // What people say depends on who they are (people.js): their job, how
 // well off they are, whether they're good or wicked, a trait or two, the
@@ -23,11 +30,14 @@ import { ITEMS, itemName, HORSE_PRICE } from './items.js';
 import { direction, howFar, HEARD } from './knowledge.js';
 
 const W = 320, H = 240;
-const PANEL_Y = 128, LINE = 9, PAD = 6;
+const LINE = 9, PAD = 6;
+const ROW = 18;          // height of one choice
+const SWIPE = 4;         // canvas pixels a finger may move and still be a tap
 
 const C = {
   bg: 0xe0100c0a, edge: rgb(110, 92, 70), name: rgb(214, 172, 44), text: rgb(226, 216, 196),
   opt: rgb(190, 180, 160), sel: rgb(255, 238, 200), selBg: rgb(84, 18, 14), dim: rgb(130, 122, 108), coin: rgb(230, 200, 90),
+  selEdge: rgb(176, 44, 30), rowEdge: rgb(52, 44, 36), bar: rgb(190, 170, 130), track: rgb(48, 40, 32),
 };
 
 // Break `s` into lines of at most `n` characters.
@@ -53,6 +63,11 @@ export class Talk {
     this.who = '';
     this.ctx = null;
     this.hover = -1;
+    this.scroll = 0;     // pixels the list is scrolled (eases towards scrollTo)
+    this.scrollTo = 0;
+    this.optY = 0;       // where the list starts on screen (set by draw)
+    this.vis = 0;        // how many rows show
+    this.swipe = null;   // a finger on the list: { id, y, from, moved }
     const point = (e) => {
       const r = canvas.getBoundingClientRect();
       return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H];
@@ -67,18 +82,66 @@ export class Talk {
       const i = this.optionAt(...point(e));
       if (i >= 0) { this.sel = i; this.choose(); }
     });
+    // Wheel over the list: a row at a time.
+    canvas.addEventListener('wheel', (e) => {
+      if (!this.open || document.pointerLockElement) return;
+      e.preventDefault();
+      this.scrollBy(Math.sign(e.deltaY) * ROW);
+    }, { passive: false });
+    // A finger on the list: drag it up and down; a tap (one that didn't
+    // move) picks.
+    canvas.addEventListener('touchstart', (e) => {
+      if (!this.open || this.swipe) return;
+      const t = e.changedTouches[0], [x, y] = point(t);
+      if (!this.inList(x, y)) return;
+      this.swipe = { id: t.identifier, y, from: this.scrollTo, moved: false };
+    }, { passive: true });
+    canvas.addEventListener('touchmove', (e) => {
+      if (!this.open || !this.swipe) return;
+      for (const t of e.changedTouches) {
+        if (t.identifier !== this.swipe.id) continue;
+        e.preventDefault();
+        const y = point(t)[1];
+        if (Math.abs(y - this.swipe.y) > SWIPE) this.swipe.moved = true;
+        if (this.swipe.moved) { this.scrollTo = this.clampScroll(this.swipe.from - (y - this.swipe.y)); this.scroll = this.scrollTo; }
+      }
+    }, { passive: false });
     canvas.addEventListener('touchend', (e) => {
       if (!this.open) return;
       const t = e.changedTouches[0];
+      const sw = this.swipe;
+      if (sw && t.identifier !== sw.id) return;
+      this.swipe = null;
+      if (sw?.moved) { e.preventDefault(); return; }
       const i = this.optionAt(...point(t));
       if (i >= 0) { e.preventDefault(); this.sel = i; this.choose(); }
     }, { passive: false });
+    canvas.addEventListener('touchcancel', () => { this.swipe = null; });
+  }
+
+  inList(x, y) {
+    return x >= PAD && x <= W - PAD && y >= this.optY && y < this.optY + this.vis * ROW;
   }
 
   optionAt(x, y) {
-    if (x < PAD || x > W - PAD) return -1;
-    const i = Math.floor((y - this.optY) / LINE);
+    if (!this.inList(x, y)) return -1;
+    const i = Math.floor((y - this.optY + this.scroll) / ROW);
     return i >= 0 && i < this.options.length ? i : -1;
+  }
+
+  // How many rows show for `n` choices: about half (the panel stays the
+  // size short rows would make it), but at least two.
+  static rows(n) { return Math.max(Math.min(n, 2), Math.ceil(n / 2)); }
+
+  clampScroll(v) { return Math.max(0, Math.min(Math.max(0, (this.options.length - Talk.rows(this.options.length)) * ROW), v)); }
+  scrollBy(d) { this.scrollTo = this.clampScroll(this.scrollTo + d); }
+
+  // Scroll so the chosen row is in view.
+  follow() {
+    const vis = Talk.rows(this.options.length);
+    if (this.sel * ROW < this.scrollTo) this.scrollTo = this.sel * ROW;
+    else if ((this.sel + 1) * ROW > this.scrollTo + vis * ROW) this.scrollTo = (this.sel + 1 - vis) * ROW;
+    this.scrollTo = this.clampScroll(this.scrollTo);
   }
 
   // Start: `ctx` is everything the conversation needs (see main.js).
@@ -97,8 +160,11 @@ export class Talk {
     this.who = p.title;
     this.lines = wrap(p.said, 50).slice(0, 5);
     this.options = p.options.map((o) => ({ ...o, act: () => { this.close(); o.act(); } }));
-    this.sel = 0;
+    this.top();
   }
+
+  // A new list: back to its top.
+  top() { this.sel = 0; this.scroll = this.scrollTo = 0; this.swipe = null; }
 
   close() {
     if (!this.open) return;
@@ -107,7 +173,11 @@ export class Talk {
     this.ctx = null;
   }
 
-  move(d) { if (this.open && this.options.length) this.sel = (this.sel + d + this.options.length) % this.options.length; }
+  move(d) {
+    if (!this.open || !this.options.length) return;
+    this.sel = (this.sel + d + this.options.length) % this.options.length;
+    this.follow();
+  }
   choose() { const o = this.options[this.sel]; if (o && !o.dim) o.act(); }
 
   // Say `said`, offering `options` (defaults to the main list).
@@ -116,7 +186,7 @@ export class Talk {
     this.who = p ? `${p.name}${title(p) ? ` . ${title(p)}` : ''}` : ctx.title ?? '';
     this.lines = wrap(said, 50).slice(0, 5);
     this.options = options;
-    this.sel = 0;
+    this.top();
   }
 
   // The main list of things to say.
@@ -218,13 +288,14 @@ export class Talk {
     this.who = `SIGNPOST AT ${map.places[sign.place].name}`;
     this.lines = lines.slice(0, 5);
     this.options = [{ label: 'LEAVE', act: () => this.close() }];
-    this.sel = 0;
+    this.top();
   }
 
   draw(renderer) {
     if (!this.open) return;
     const c = renderer.color;
-    const h = 14 + this.lines.length * LINE + 4 + this.options.length * LINE + PAD;
+    const n = this.options.length, vis = this.vis = Talk.rows(n);
+    const h = 14 + this.lines.length * LINE + 4 + vis * ROW + PAD;
     const y0 = H - h - 3;
     for (let y = y0; y < H - 3; y++) for (let x = 3; x < W - 3; x++) {
       const edge = y === y0 || y === H - 4 || x === 3 || x === W - 4;
@@ -235,14 +306,40 @@ export class Talk {
     text(renderer, this.who, PAD + 2, y0 + 5, 1, C.name);
     if (this.ctx?.bag) text(renderer, `${this.ctx.bag.coins} COINS`, W - PAD - 2, y0 + 5, 1, C.coin, { align: 'right' });
     this.lines.forEach((l, i) => text(renderer, l, PAD + 2, y0 + 16 + i * LINE, 1, C.text));
-    this.optY = y0 + 16 + this.lines.length * LINE + 4;
+    // The list: tall rows, scrolled, cut off at the top and bottom of its box.
+    const top = this.optY = y0 + 16 + this.lines.length * LINE + 4, bottom = top + vis * ROW;
+    this.scrollTo = this.clampScroll(this.scrollTo);
+    this.scroll += (this.scrollTo - this.scroll) * 0.35;
+    if (Math.abs(this.scrollTo - this.scroll) < 0.5) this.scroll = this.scrollTo;
+    const more = n > vis;
+    const right = W - PAD - (more ? 6 : 0);
+    // Rows that stick out past the box are drawn whole, then what's under
+    // the box's edges is put back.
+    const keepA = c.slice((top - ROW) * W, top * W), keepB = c.slice(bottom * W, Math.min(H, bottom + ROW) * W);
     this.options.forEach((o, i) => {
-      const y = this.optY + i * LINE;
-      if (i === this.sel) for (let yy = y - 1; yy < y + 8; yy++) for (let x = PAD; x < W - PAD; x++) c[yy * W + x] = C.selBg;
-      const col = o.dim ? C.dim : i === this.sel ? C.sel : C.opt;
-      text(renderer, `${i === this.sel ? '>' : ' '} ${o.label}`, PAD + 2, y, 1, col);
-      if (o.right) text(renderer, o.right, W - PAD - 4, y, 1, o.dim ? C.dim : C.coin, { align: 'right' });
+      const y = Math.round(top + i * ROW - this.scroll);
+      if (y + ROW <= top - 1 || y >= bottom + 1) return;
+      const sel = i === this.sel;
+      for (let yy = y + 1; yy < y + ROW - 1; yy++) for (let x = PAD; x < right; x++) {
+        const edge = yy === y + 1 || yy === y + ROW - 2 || x === PAD || x === right - 1;
+        if (sel) c[yy * W + x] = edge ? C.selEdge : C.selBg;
+        else if (edge) c[yy * W + x] = C.rowEdge;
+      }
+      const col = o.dim ? C.dim : sel ? C.sel : C.opt;
+      text(renderer, `${sel ? '>' : ' '} ${o.label}`, PAD + 2, y + 6, 1, col);
+      if (o.right) text(renderer, o.right, right - 4, y + 6, 1, o.dim ? C.dim : C.coin, { align: 'right' });
     });
+    c.set(keepA, (top - ROW) * W);
+    c.set(keepB, bottom * W);
+    // Where you are in a list longer than the box.
+    if (more) {
+      const x = W - PAD - 3, len = bottom - top, max = (n - vis) * ROW;
+      const th = Math.max(6, Math.round(len * vis / n)), ty = top + Math.round((len - th) * (max ? this.scroll / max : 0));
+      for (let y = top; y < bottom; y++) {
+        const on = y >= ty && y < ty + th;
+        c[y * W + x] = c[y * W + x + 1] = on ? C.bar : C.track;
+      }
+    }
   }
 }
 

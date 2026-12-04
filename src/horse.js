@@ -3,7 +3,16 @@
 // catches up from anywhere if it gets left far behind. It doesn't go
 // indoors: when its owner goes under a roof (or down a dungeon, or up to
 // a sky island) it stands and waits outside, and comes on again when they
-// come out. E on your horse: tell it to WAIT HERE, or FOLLOW ME again.
+// come out. E on your horse: RIDE it, tell it to WAIT HERE, or FOLLOW ME
+// again.
+//
+// Riding (only your own horse): you sit in the saddle and steer it with the
+// same controls you walk with (WASD / the left stick / the touch stick):
+// it turns towards the way you push, a trot, or a gallop with run (Shift,
+// L3, RUN). It still won't go under a roof. E (A, the USE button) gets you
+// off. Player.update moves you (and so the horse); carry() keeps the horse
+// under you and its legs going. Others see you in the saddle (your pose
+// says `rd`, see puppet.js).
 //
 // Each player's browser runs their own horse (it's kept in their save) and
 // sends where it is with their pose, so everyone sees everyone's horses
@@ -147,6 +156,7 @@ export class Horse {
     this.walk = 0; this.run = 0; this.phase = 0; this.time = Math.random() * 10;
     this.graze = 0;
     this.waiting = false;   // told to WAIT HERE
+    this.ridden = false;    // its owner is in the saddle (see carry)
     this.stuck = 0;
     this.best = Infinity;
     this.collider = { type: 'circle', x, z, r: RADIUS };
@@ -193,10 +203,28 @@ export class Horse {
       this.z += Math.cos(this.heading) * speed * dt;
       resolveCircle(this, RADIUS, colliders(this.x, this.z));
     }
+    this.animate(dt, Math.hypot(this.x - ox, this.z - oz));
+  }
+
+  // Ridden: wherever its rider is, facing the way they face (Player.update
+  // does the moving), legs going at the pace they're moving.
+  carry(dt, rider) {
+    this.time += dt;
+    const ox = this.x, oz = this.z;
+    this.x = rider.x; this.z = rider.z; this.heading = rider.heading;
+    this.stuck = 0; this.best = Infinity;
+    this.animate(dt, Math.hypot(this.x - ox, this.z - oz));
+  }
+
+  // How high its back bobs (the rider goes up and down with it).
+  get bounce() { return Math.abs(Math.cos(this.phase)) * (0.03 + 0.06 * this.run) * this.walk; }
+
+  // Legs, head and tail for having moved `moved` metres this frame.
+  animate(dt, moved) {
     this.collider.x = this.x; this.collider.z = this.z;
-    const moved = Math.hypot(this.x - ox, this.z - oz);
     this.walk = approach(this.walk, moved > 0.2 * dt ? 1 : 0, 6, dt);
-    this.run = approach(this.run, moved > 3 * dt ? 1 : 0, 4, dt);
+    // A trot at about 4 m/s, flat out from about 7.
+    this.run = approach(this.run, Math.max(0, Math.min(1, (moved / Math.max(dt, 1e-4) - 2.8) / 4.2)), 4, dt);
     this.phase += (moved / (STRIDE * (1 + this.run * 0.5))) * Math.PI;
     if (this.walk < 0.02) this.phase = approach(this.phase, Math.round(this.phase / Math.PI) * Math.PI, 4, dt);
     // Standing about a while: head down to graze, now and then.

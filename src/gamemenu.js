@@ -10,13 +10,19 @@
 //
 // On the MAP tab: mouse wheel or two fingers zoom, left-drag or one finger
 // drags the map (mapview.js has the pad's R3 / right stick and + / -).
+// Right click or a long press (a finger held still for LONG_PRESS seconds)
+// puts a waypoint down (or, on it, takes it away); on a pad, A at the
+// cursor (main.js / gamepad.js).
 
 import { text, textWidth, rgb } from './font.js';
-import { MAP_BOX } from './mapview.js';
+import { MAP_BOX, WAYPOINT_COLOR } from './mapview.js';
+import { direction } from './knowledge.js';
 
 const W = 320, H = 240;
 const BAR_Y = 3, BAR_H = 13;
 const BAG_Y = 40, BAG_LINE = 11;
+const LONG_PRESS = 0.5;  // seconds a finger is held still on the map to put a waypoint down
+const STILL = 4;         // canvas pixels it may wander meanwhile
 
 export const TABS = [
   { id: 'character', label: 'CHARACTER', ready: true },
@@ -66,7 +72,10 @@ export class GameMenu {
     this.drag = null;     // { x, y } last canvas point while dragging the map
     this.dragged = false; // the last press moved the map (so it's no click)
     canvas.addEventListener('mousedown', (e) => {
-      if (!this.onMap() || e.button !== 0) return;
+      if (!this.onMap()) return;
+      // Right click: a waypoint.
+      if (e.button === 2) { this.mapView.pickAt(...this.point(e)); return; }
+      if (e.button !== 0) return;
       const [x, y] = this.point(e);
       if (!this.mapView.inside(x, y)) return;
       this.drag = { x, y };
@@ -97,12 +106,16 @@ export class GameMenu {
       const [a, b] = fingers();
       return { d: Math.hypot(a[0] - b[0], a[1] - b[1]), x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 };
     };
+    // One finger held still: a long press (see LONG_PRESS), timed in draw().
+    this.long = null; // { id, x, y, t }
     canvas.addEventListener('touchstart', (e) => {
       if (!this.onMap()) return;
       for (const t of e.changedTouches) {
         const p = this.point(t);
         if (this.mapView.inside(...p) && this.touches.size < 2) this.touches.set(t.identifier, p);
       }
+      this.long = this.touches.size === 1 && e.touches.length === 1
+        ? { id: e.changedTouches[0].identifier, x: this.touches.values().next().value[0], y: this.touches.values().next().value[1], t: 0 } : null;
     }, { passive: true });
     canvas.addEventListener('touchmove', (e) => {
       if (!this.touches.size) return;
@@ -117,6 +130,11 @@ export class GameMenu {
         dx += p[0] - old[0]; dy += p[1] - old[1];
         this.touches.set(t.identifier, p);
       }
+      // Moved (or a second finger): no long press.
+      if (this.long) {
+        const p = this.touches.get(this.long.id);
+        if (before || !p || Math.hypot(p[0] - this.long.x, p[1] - this.long.y) > STILL) this.long = null;
+      }
       if (before) {
         // Zoom round the middle of the two fingers, then follow it.
         const now = pinch();
@@ -124,7 +142,12 @@ export class GameMenu {
         this.mapView.pan(now.x - before.x, now.y - before.y);
       } else this.mapView.pan(dx, dy);
     }, { passive: false });
-    const lift = (e) => { for (const t of e.changedTouches) this.touches.delete(t.identifier); };
+    const lift = (e) => {
+      for (const t of e.changedTouches) {
+        this.touches.delete(t.identifier);
+        if (this.long?.id === t.identifier) this.long = null;
+      }
+    };
     canvas.addEventListener('touchend', lift);
     canvas.addEventListener('touchend', (e) => {
       if (!this.open || this.tabId !== 'bag') return;
@@ -238,15 +261,38 @@ export class GameMenu {
 
     const t = TABS[this.tab];
     if (t.id === 'map') {
-      this.mapView.draw(renderer, world, player, dt, info?.knowledge);
+      // A finger held still on the map: a waypoint once it's been long enough.
+      if (this.long && this.onMap()) {
+        this.long.t += dt;
+        this.mapView.press = { x: this.long.x, y: this.long.y, k: Math.min(1, this.long.t / LONG_PRESS) };
+        if (this.long.t >= LONG_PRESS) { this.mapView.pickAt(this.long.x, this.long.y); this.long = null; }
+      }
+      if (!this.long) this.mapView.press = null;
+      this.mapView.draw(renderer, world, player, dt, info?.knowledge, pad);
       // The time of day, in the space left of the map.
       const tm = info?.time;
       if (tm) {
         const x = (MAP_BOX.x - 2) / 2;
         text(renderer, 'TIME', x, MAP_BOX.y + 4, 1, C.dim, { align: 'center' });
-        text(renderer, tm.clock, x, MAP_BOX.y + 15, 2, C.hi, { align: 'center' });
-        text(renderer, tm.part, x, MAP_BOX.y + 34, 1, C.head, { align: 'center' });
-        if (tm.note) tm.note.forEach((l, i) => text(renderer, l, x, MAP_BOX.y + 50 + i * 10, 1, C.dim, { align: 'center' }));
+        text(renderer, tm.clock, x, MAP_BOX.y + 14, 1, C.hi, { align: 'center' });
+        text(renderer, tm.part, x, MAP_BOX.y + 24, 1, C.head, { align: 'center' });
+        if (tm.note) tm.note.forEach((l, i) => text(renderer, l, x, MAP_BOX.y + 38 + i * 9, 1, C.dim, { align: 'center' }));
+      }
+      // The waypoint, in the space right of the map: how far, which way,
+      // and how to put one down.
+      const rx = (MAP_BOX.x + MAP_BOX.w + 2 + W) / 2, wp = this.mapView.waypoint;
+      text(renderer, 'WAYPOINT', rx, MAP_BOX.y + 4, 1, C.dim, { align: 'center' });
+      if (wp) {
+        const d = Math.hypot(wp.x - player.x, wp.z - player.z);
+        text(renderer, d >= 1000 ? `${(d / 1000).toFixed(1)} KM` : `${Math.round(d)} M`, rx, MAP_BOX.y + 14, 1, WAYPOINT_COLOR, { align: 'center' });
+        text(renderer, direction(player.x, player.z, wp.x, wp.z), rx, MAP_BOX.y + 24, 1, C.head, { align: 'center' });
+      } else text(renderer, 'NONE', rx, MAP_BOX.y + 14, 1, C.dim, { align: 'center' });
+      const how = pad ? ['A: PUT ONE', 'AT THE +', '(L-STICK', 'MOVES IT)'] : touch ? ['HOLD A', 'FINGER ON', 'THE MAP'] : ['RIGHT CLICK', 'THE MAP'];
+      const y0 = MAP_BOX.y + 40;
+      how.forEach((l, i) => text(renderer, l, rx, y0 + i * 9, 1, C.dim, { align: 'center' }));
+      if (wp) {
+        const again = pad ? ['A ON IT', 'TAKES IT', 'AWAY'] : touch ? ['HOLD ON IT', 'TO TAKE IT', 'AWAY'] : ['AGAIN ON IT', 'TAKES IT', 'AWAY'];
+        again.forEach((l, i) => text(renderer, l, rx, y0 + (how.length + 1) * 9 + i * 9, 1, C.dim, { align: 'center' }));
       }
     } else if (t.id === 'bag' && info) {
       this.drawBag(renderer, info, pad, touch, dt);

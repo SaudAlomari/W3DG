@@ -17,6 +17,7 @@
 //   sl             asleep (1), for sleeping through the night together
 //   hd             hidden (a ghost, or asleep in a tent): NPCs can't see them
 //   hs             their horse, if they have one out (horse.js Horse.pose)
+//   rd             riding it (1): sat in the saddle (sk lifts them up there)
 
 import { groundY } from './terrain.js';
 import { WEAPONS, MONSTER_WEAPONS } from './weapons.js';
@@ -35,8 +36,8 @@ export function playerPose(p) {
     x: r3(p.x), z: r3(p.z), h: r3(p.heading), w: r3(p.walk), r: r3(p.run), p: r3(p.phase), t: r3(p.time),
     hy: r3(p.headYaw), hp: r3(-p.pitch * 0.45), a: r3(p.attack), wp: p.weapon.id, b: r3(p.blockAmt),
     ai: r3(c.aimAmt), d: r3(c.charge), f: r3(c.heat), ap: r3(p.pitch), s: c.side ?? 0, l: !!c.loaded,
-    fl: r3(p.flinch * 0.7), fa: r3(Math.max(p.fall, p.lie ?? 0)), sk: r3(-(p.alt ?? 0) - (p.lie ?? 0) * (p.sleep?.lift ?? 0)), g: false,
-    dd: !p.alive, sl: p.sleep && (p.lie ?? 0) > 0.8 ? 1 : 0, hd: !!p.hidden,
+    fl: r3(p.flinch * 0.7), fa: r3(Math.max(p.fall, p.lie ?? 0)), sk: r3(-(p.alt ?? 0) - (p.seat ?? 0) - (p.lie ?? 0) * (p.sleep?.lift ?? 0)), g: false,
+    dd: !p.alive, sl: p.sleep && (p.lie ?? 0) > 0.8 ? 1 : 0, hd: !!p.hidden, rd: p.mount ? 1 : 0,
   };
 }
 
@@ -105,7 +106,7 @@ export class Puppet {
     this.character.pose({
       walk: p.w, run: p.r, phase: p.p, time: p.t, headYaw: p.hy, headPitch: p.hp, seed: this.seed,
       flinch: p.fl, attack: p.a, weapon: def.pose, block: p.b, aim: p.ai, draw: p.d, fire: p.f,
-      aimPitch: p.ap, side: p.s, fall: p.fa,
+      aimPitch: p.ap, side: p.s, fall: p.fa, ride: p.rd ? 1 : 0,
     });
     this.character.draw(renderer, this.x, this.z, this.h, groundY(this.x, this.z) - (p.sk ?? 0));
     if (def.strung) drawBowString(renderer, this.character, { loaded: p.l, aimAmt: p.ai }, eye);

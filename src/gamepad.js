@@ -15,7 +15,12 @@
 //
 // In the game menu: LT / RT switch tabs, Start or B closes it, Select
 // pauses. You don't move or fight while it's open. On the map, R3 zooms
-// (2x, 3x, 1x) and the right stick moves the view.
+// (2x, 3x, 1x), the right stick moves the view, the left stick moves a
+// cursor (the view follows it at the edges) and A puts a waypoint under
+// it (A on the waypoint takes it away).
+//
+// Talking (talk.js): D-pad or left stick up / down picks (the list
+// scrolls along), A chooses, B leaves.
 //
 // Browsers only reveal a pad after a button on it is pressed while the
 // page is open, so press any button first.
@@ -32,6 +37,8 @@ const LOOK_YAW = 3.2;    // radians per second at full right-stick tilt
 const LOOK_PITCH = 2.2;
 const MAX_PITCH = 1.45;  // same as the mouse limit in player.js
 const MAP_PAN = 160;     // map pixels per second at full right-stick tilt
+const CURSOR = 90;       // map cursor, pixels per second at full left-stick tilt
+const REPEAT = 0.22;     // seconds between steps holding the left stick up / down in a list
 // Analogue triggers count as pressed above PRESS and released below LET_GO,
 // so a trigger resting near the line doesn't flicker on and off.
 const PRESS = 0.5, LET_GO = 0.3;
@@ -51,6 +58,19 @@ export class Gamepad {
     this.connected = false; // a pad has been seen
     this.name = '';
     this.sprint = false;    // L3 toggled run on
+    this.repeat = 0;        // left stick held up / down in a list: seconds to the next step
+  }
+
+  // Left stick up / down as list steps (-1 / 1, or 0): one step when pushed,
+  // then more while it's held.
+  listStep(p, dt) {
+    const y = p.axes[1] ?? 0;
+    if (Math.abs(y) < 0.6) { this.listHeld = false; return 0; }
+    if (!this.listHeld) { this.listHeld = true; this.repeat = 0.4; return Math.sign(y); } // a longer wait before repeating
+    this.repeat -= dt;
+    if (this.repeat > 0) return 0;
+    this.repeat = REPEAT;
+    return Math.sign(y);
   }
 
   // The first standard pad plugged in (or any pad, failing that).
@@ -111,13 +131,19 @@ export class Gamepad {
       // Push the stick the way you want to look: the map slides the other way.
       const [lx, ly, l] = stick(p.axes[2] ?? 0, p.axes[3] ?? 0);
       if (l) on.mapPan(-lx * l * MAP_PAN * dt, -ly * l * MAP_PAN * dt);
+      // Left stick: the map's cursor (in a list, up / down).
+      const [cx, cy, cl] = stick(p.axes[0] ?? 0, p.axes[1] ?? 0);
+      if (cl) on.mapCursor?.(cx * cl * CURSOR * dt, cy * cl * CURSOR * dt);
+      const d = this.listStep(p, dt);
+      if (d) on.menuMove?.(d);
       return;
     }
     if (pressed(SELECT)) return;
     if (talking) {
       player.padMove = null;
-      if (pressed(UP)) on.talkMove(-1);
-      else if (pressed(DOWN)) on.talkMove(1);
+      const d = this.listStep(p, dt);
+      if (pressed(UP) || d < 0) on.talkMove(-1);
+      else if (pressed(DOWN) || d > 0) on.talkMove(1);
       else if (pressed(A)) on.talkPick();
       else if (pressed(B) || pressed(START)) on.talkClose();
       return;
