@@ -1,0 +1,7 @@
+installed: package:/data/app/~~G_2ik9bzHNGX5zdapGFveA==/io.github.saudalomari.w3dg-s_4cHs-ZVyYT3gsJ8T1hgQ==/base.apk
+leanback launcher entry: 10
+game resumed: 
+input devices:       Classes: KEYBOARD | DPAD | GAMEPAD
+    Sources: KEYBOARD | DPAD | GAMEPAD
+still in app after pad B:       topResumedActivity=ActivityRecord{322403d u0 com.google.android.tvlauncher/.MainActivity t7}
+--- page reports ---
