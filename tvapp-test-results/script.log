@@ -1,0 +1,43 @@
++++ dirname tvapp/android/test/run-emulator-test.sh
+++ cd tvapp/android/test
+++ pwd
++ HERE=/home/runner/work/W3DG/W3DG/tvapp/android/test
++ PKG=io.github.saudalomari.w3dg
++ ready
+++ seq 1 90
++ for i in $(seq 1 90)
++ adb shell pm path android
++ grep -q package:
+++ adb shell getprop sys.boot_completed
+++ tr -d '\r'
++ '[' 1 = 1 ']'
++ return
++ adb root
+adbd cannot run as root in production builds
++ sleep 10
++ adb wait-for-device
++ ready
+++ seq 1 90
++ for i in $(seq 1 90)
++ adb shell pm path android
++ grep -q package:
+++ tr -d '\r'
+++ adb shell getprop sys.boot_completed
++ '[' 1 = 1 ']'
++ return
++ sleep 20
++ adb logcat -G 16M
+- waiting for device -
++ adb shell settings put global stay_on_while_plugged_in 7
+cmd: Can't find service: settings
++ adb shell input keyevent WAKEUP
+cmd: Can't find service: input
++ adb install -r tvapp/w3dg-tv.apk
+Performing Streamed Install
+adb: failed to install tvapp/w3dg-tv.apk: cmd: Can't find service: package
+
++ log 'INSTALL FAILED'
++ echo 'INSTALL FAILED'
++ tee -a tvapp-test-results/result.txt
+INSTALL FAILED
++ exit 1
