@@ -9,7 +9,8 @@
 //   Left click    use the weapon (F does the same). What that means depends
 //                 on the weapon's type: see weapons.js.
 //   Right click   hold to block. While aiming (or firing), cancels that.
-//   Q / wheel     switch weapon (sword, bow, flame glove, bare hands)
+//   Q / wheel     switch weapon: through the ones you own, and bare hands
+//                 (main.js onSwitch, gear.js)
 //   Gamepad       see gamepad.js (sticks, RT/LT for the mouse buttons)
 //   Touch         see touch.js (on-screen stick and buttons, phones/tablets)
 //
@@ -201,6 +202,8 @@ export class Player {
   }
 
   switchWeapon(step) {
+    // Your own arms (main.js: what you own, from your bag).
+    if (this.onSwitch) { this.onSwitch(step); return; }
     const i = (WEAPONS.indexOf(this.weapon) + step + WEAPONS.length) % WEAPONS.length;
     this.equip(WEAPONS[i]);
   }

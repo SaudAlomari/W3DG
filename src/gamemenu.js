@@ -17,10 +17,11 @@
 import { text, textWidth, rgb } from './font.js';
 import { MAP_BOX, WAYPOINT_COLOR } from './mapview.js';
 import { direction } from './knowledge.js';
+import { ARMS, condition } from './gear.js';
 
 const W = 320, H = 240;
 const BAR_Y = 3, BAR_H = 13;
-const BAG_Y = 40, BAG_LINE = 11;
+const BAG_Y = 40, BAG_LINE = 11, BAG_ROWS = 14;
 const LONG_PRESS = 0.5;  // seconds a finger is held still on the map to put a waypoint down
 const STILL = 4;         // canvas pixels it may wander meanwhile
 
@@ -40,6 +41,7 @@ const C = {
   box: rgb(18, 14, 12),
   boxEdge: rgb(90, 80, 70),
   hoverEdge: rgb(150, 130, 110),
+  worn: rgb(200, 90, 60),
 };
 
 export class GameMenu {
@@ -197,24 +199,26 @@ export class GameMenu {
     return this.items.findIndex((it) => x >= it.x - 1 && x < it.x + it.w + 1 && y >= it.y - 2 && y < it.y + it.h + 2);
   }
 
-  // BAG: pick an item with up / down (W S, the D-pad), use it with E,
-  // Enter or A, or click / tap it (twice: pick, then use).
+  // BAG: pick a line with up / down (W S, the D-pad), use it with E,
+  // Enter or A, or click / tap it (twice: pick, then use). Your arms and
+  // armour come first (using one takes it in hand or puts it on, or away /
+  // off again), then everything else in the bag.
+  rows() { return this.info?.rows() ?? []; }
   bagMove(d) {
-    const n = this.info?.bag.list().length ?? 0;
+    const n = this.rows().length;
     if (n) this.bagSel = ((this.bagSel ?? 0) + d + n) % n;
   }
   bagUse() {
-    const list = this.info?.bag.list() ?? [];
-    const id = list[this.bagSel ?? 0];
-    if (id) this.said = this.info.use(id) ?? `YOU CAN'T USE THAT NOW`;
+    const row = this.rows()[this.bagSel ?? 0];
+    if (row) this.said = this.info.use(row.key) ?? `YOU CAN'T USE THAT NOW`;
     this.saidTime = 3;
-    this.bagSel = Math.min(this.bagSel ?? 0, Math.max(0, this.info.bag.list().length - 1));
+    this.bagSel = Math.min(this.bagSel ?? 0, Math.max(0, this.rows().length - 1));
   }
   bagClick(x, y) {
     if (this.tabId !== 'bag' || !this.info) return false;
-    const i = Math.floor((y - BAG_Y) / BAG_LINE);
-    const n = this.info.bag.list().length;
-    if (x < 20 || x > W - 20 || i < 0 || i >= n) return false;
+    const i = Math.floor((y - BAG_Y) / BAG_LINE) + (this.bagTop ?? 0);
+    const n = this.rows().length;
+    if (x < 20 || x > W - 20 || y < BAG_Y - 2 || i >= Math.min(n, (this.bagTop ?? 0) + BAG_ROWS)) return false;
     if (this.bagSel === i) this.bagUse(); else this.bagSel = i;
     return true;
   }
@@ -302,19 +306,23 @@ export class GameMenu {
   }
 
   drawBag(renderer, info, pad, touch, dt) {
-    const bag = info.bag, list = bag.list();
+    const bag = info.bag, list = info.rows();
     text(renderer, `${bag.coins} COINS`, W / 2, 24, 1, C.head, { align: 'center' });
-    if (!list.length) text(renderer, 'NOTHING ELSE IN YOUR BAG', W / 2, 60, 1, C.dim, { align: 'center' });
+    if (!list.length) text(renderer, 'NOTHING IN YOUR BAG', W / 2, 60, 1, C.dim, { align: 'center' });
     this.bagSel = Math.min(this.bagSel ?? 0, Math.max(0, list.length - 1));
-    list.slice(0, 14).forEach((id, i) => {
-      const y = BAG_Y + i * BAG_LINE, sel = i === this.bagSel;
+    // More lines than fit: the list scrolls to keep the one picked in view.
+    const top = this.bagTop = Math.max(0, Math.min(this.bagSel - Math.floor(BAG_ROWS / 2), list.length - BAG_ROWS));
+    list.slice(top, top + BAG_ROWS).forEach((row, k) => {
+      const i = top + k, y = BAG_Y + k * BAG_LINE, sel = i === this.bagSel;
       if (sel) rect(renderer, 20, y - 2, W - 40, BAG_LINE, C.selFill, C.selEdge);
-      text(renderer, info.name(id), 26, y, 1, sel ? C.hi : C.text);
-      text(renderer, `X${bag.count(id)}`, W - 26, y, 1, sel ? C.hi : C.dim, { align: 'right' });
+      text(renderer, row.name, 26, y, 1, sel ? C.hi : C.text);
+      text(renderer, row.right, W - 26, y, 1, row.worn ? C.worn : sel ? C.hi : C.dim, { align: 'right' });
     });
-    const id = list[this.bagSel];
-    if (id) text(renderer, info.about(id), W / 2, 196, 1, C.text, { align: 'center' });
-    text(renderer, `${pad ? 'A' : touch ? 'TAP AGAIN' : 'ENTER'} TO USE`, W / 2, 208, 1, C.dim, { align: 'center' });
+    if (top > 0) text(renderer, '^', W - 14, BAG_Y, 1, C.dim);
+    if (top + BAG_ROWS < list.length) text(renderer, 'V', W - 14, BAG_Y + (BAG_ROWS - 1) * BAG_LINE, 1, C.dim);
+    const row = list[this.bagSel];
+    if (row) text(renderer, row.about, W / 2, 196, 1, row.worn ? C.worn : C.text, { align: 'center' });
+    text(renderer, `${pad ? 'A' : touch ? 'TAP AGAIN' : 'ENTER'} TO USE${row?.key.startsWith('#') ? ', HOLD OR WEAR' : ''}`, W / 2, 208, 1, C.dim, { align: 'center' });
     if (this.said && (this.saidTime -= dt) > 0) text(renderer, this.said, W / 2, 222, 1, C.hi, { align: 'center' });
   }
 
@@ -331,13 +339,20 @@ export class GameMenu {
       ['WAKES UP AT', info.home],
       ['PLACES FOUND', `${seen}`],
       ['PLACES HEARD OF', `${heard}`],
-      ['WEAPON', player.weapon.name.toUpperCase()],
+      ['WEAPON', gearLine(info.gear?.held, player.weapon.name.toUpperCase())],
+      ['ARMOUR', gearLine(info.gear?.armour, 'NONE')],
     ];
     rows.forEach(([a, b], i) => {
-      text(renderer, a, 60, 34 + i * 16, 1, C.dim);
-      text(renderer, b ?? '', 160, 34 + i * 16, 1, C.text);
+      text(renderer, a, 60, 30 + i * 15, 1, C.dim);
+      text(renderer, b ?? '', 160, 30 + i * 15, 1, C.text);
     });
   }
+}
+
+// "LONGSWORD 80%", or `none` for nothing.
+function gearLine(t, none) {
+  if (!t) return none;
+  return `${ARMS[t.id].name} ${condition(t)}%${t.d <= 0 ? ' WORN OUT' : ''}`;
 }
 
 function put(renderer, x, y, col) {

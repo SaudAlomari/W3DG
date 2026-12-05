@@ -19,7 +19,8 @@ import { Player } from './player.js';
 import { ViewCamera, VIEWS, VIEW_NAMES, underCeiling } from './camera.js';
 import { Arrows, rayDistance, GRAVITY } from './arrows.js';
 import { meleeStrike, arrowDamage, strike } from './combat.js';
-import { WEAPONS } from './weapons.js';
+import { WEAPONS, weaponById } from './weapons.js';
+import { ARMS, condition, strength, isArms, START_GEAR } from './gear.js';
 import { Hud } from './hud.js';
 import { Gamepad } from './gamepad.js';
 import { Menu } from './menu.js';
@@ -192,7 +193,7 @@ class RemoteBody {
   get alive() { const p = this.puppet.pose; return this.puppet.visible && ('dd' in p ? !p.dd : !(p.fa > 0)); }
   get hidden() { return !!this.puppet.pose?.hd; }
   get attack() { return this.puppet.pose?.a ?? -1; }
-  get weapon() { return WEAPONS.find((w) => w.id === this.puppet.pose?.wp) ?? WEAPONS[0]; }
+  get weapon() { return weaponById(this.puppet.pose?.wp) ?? WEAPONS[0]; }
   get blocking() { return false; }
   remote(hit) {
     if (hit.by === player) return 0; // players don't hurt each other
@@ -225,16 +226,19 @@ const online = () => isGuest() || (host?.players.length ?? 0) > 0;
 
 // Another player's puppet, dressed as they made their character (`look`,
 // their appearance; checked, since it came over the network).
-const dress = (a) => { const l = lookFor(a); return new Character(l, l.size); };
-function otherPlayer(id, name, look) {
-  const a = cleanAppearance(look);
+// `armour`: what they wear (from their pose, `ar`), drawn in the cut for
+// their body (appearance.js lookFor).
+const dress = (a, armour = null) => { const l = lookFor(a, armour); return new Character(l, l.size); };
+const armourId = (id) => (isArms(id) && ARMS[id].kind === 'a' ? id : null);
+function otherPlayer(id, name, look, armour) {
+  const a = cleanAppearance(look), ar = armourId(armour);
   let p = others.get(id);
   if (!p) {
-    others.set(id, p = new Puppet(dress(a), 11 + id, name));
-    p.appearance = a;
-  } else if (!sameAppearance(p.appearance, a)) {
-    p.setCharacter(dress(a));
-    p.appearance = a;
+    others.set(id, p = new Puppet(dress(a, ar), 11 + id, name));
+    p.appearance = a; p.armour = ar;
+  } else if (!sameAppearance(p.appearance, a) || p.armour !== ar) {
+    p.setCharacter(dress(a, ar));
+    p.appearance = a; p.armour = ar;
   }
   return p;
 }
@@ -242,7 +246,7 @@ function otherPlayer(id, name, look) {
 function hostTick() {
   for (const g of host.players) {
     if (!g.pose) continue;
-    const p = otherPlayer(g.num, g.name, g.look);
+    const p = otherPlayer(g.num, g.name, g.look, g.pose.ar);
     p.username = g.id;
     p.set(g.pose);
     if (remotes.get(g.num)?.puppet !== p) remotes.set(g.num, new RemoteBody(g.num, p));
@@ -268,7 +272,7 @@ function guestWorld(m) {
   const seen = new Set();
   for (const pl of m.players ?? []) {
     seen.add(pl.id);
-    const p = otherPlayer(pl.id, pl.name, pl.k);
+    const p = otherPlayer(pl.id, pl.name, pl.k, pl.s?.ar);
     p.username = typeof pl.u === 'string' ? pl.u : null;
     p.set(pl.s);
   }
@@ -481,7 +485,8 @@ const menu = new Menu(canvas, {
     tries = 0;
     enterStarted = performance.now();
     enterLand(world);
-    player.setLook(lookFor(char.look));
+    myAppearance = char.look;
+    dressedAs = undefined;
     applySave(char.state);
     if (!lobby) {
       lobby = new Lobby(account.username, account.token);
@@ -629,6 +634,7 @@ function unstick() {
 // point, fresh: `st` is null for a new character).
 function applySave(st) {
   bag.load(st?.bag);
+  gearUpdate();
   horse = Horse.load(st?.horse);
   player.mount = null; player.seat = 0;
   // Your waypoint on the map (and the compass), if you'd put one down.
@@ -656,8 +662,6 @@ function applySave(st) {
   player.yaw = st.yaw; player.pitch = st.pitch ?? 0;
   player.heading = player.yaw + Math.PI;
   for (const k of ['health', 'stamina', 'mana']) if (st[k] > 0) player.stats[k] = Math.min(player.stats.max[k], st[k]);
-  const w = WEAPONS.find((d) => d.id === st.weapon);
-  if (w) player.equip(w);
   while (VIEWS.includes(st.view) && view.mode !== st.view) view.cycle();
   player.view = view.mode;
   // Where you'd wake if you died: as you last woke up. Never slept yet:
@@ -1220,8 +1224,56 @@ function drawPrompts() {
   }
 }
 
+// --- Arms and armour (gear.js) -----------------------------------------------
+
+let myAppearance = null;   // how you made your character (appearance.js)
+let dressedAs;             // the armour your body was last dressed in
+
+// Put what your bag says you hold and wear on you: the weapon in hand, the
+// body dressed in your armour (in your cut of it), and how hard you hit and
+// how much your armour takes off, worn-out things at 10%.
+function gearUpdate() {
+  const g = bag.gear;
+  const def = g.weaponDef();
+  if (player.weapon !== def) player.equip(def);
+  const arm = g.armour?.id ?? null;
+  if (arm !== dressedAs) { dressedAs = arm; player.setLook(lookFor(myAppearance, arm)); }
+  player.armourId = arm;
+  player.power = strength(g.held);
+  player.armourCut = g.armour ? ARMS[g.armour.id].cut * strength(g.armour) : 0;
+}
+
+function wearOut(t, n) {
+  if (bag.gear.wear(t, n)) tell(`YOUR ${ARMS[t.id].name} IS WORN OUT. A SMITH CAN MEND IT.`, 5);
+}
+
+// Q / wheel / D-pad: through the weapons you own, and bare hands.
+player.onSwitch = (step) => {
+  const g = bag.gear, list = [-1, ...g.weapons()];
+  g.hand = list[(list.indexOf(g.hand) + step + list.length) % list.length];
+  gearUpdate();
+};
+player.onArmourHit = (amount) => wearOut(bag.gear.armour, 1 + amount * 0.05);
+
+// One line about a thing of yours (BAG tab).
+function gearAbout(t) {
+  const a = ARMS[t.id];
+  if (t.d <= 0) return 'WORN OUT: 10% STRENGTH. A SMITH CAN MEND IT.';
+  return a.kind === 'a' ? `${a.about} TAKES ${Math.round(a.cut * 100)}% OFF BLOWS.` : a.about;
+}
+
 // Using things from the bag (BAG tab).
 const bagInfo = {
+  // Every line of the BAG: your arms and armour, then everything else.
+  rows() {
+    const g = bag.gear;
+    const gear = g.items.map((t, i) => ({
+      key: `#${i}`, name: `${ARMS[t.id].name}${i === g.hand ? ' (IN HAND)' : i === g.worn ? ' (WORN)' : ''}`,
+      right: `${condition(t)}%`, about: gearAbout(t), worn: t.d <= 0,
+    }));
+    return [...gear, ...bag.list().map((id) => ({ key: id, name: itemName(id, scene.map), right: `X${bag.count(id)}`, about: itemAbout(id) }))];
+  },
+  get gear() { return bag.gear; },
   bag,
   get knowledge() { return knowledge; },
   name: (id) => itemName(id, scene.map),
@@ -1231,12 +1283,23 @@ const bagInfo = {
   get time() {
     return { clock: sky.clockText, part: sky.partOfDay, note: sky.night ? ['YOU CAN', 'SLEEP NOW'] : ['SLEEP FROM', 'SUNSET', '(18:00)'] };
   },
-  use: (id) => useItem(bag, id, {
+  use: (id) => {
+    if (id.startsWith('#')) {
+      const g = bag.gear, i = +id.slice(1), t = g.items[i];
+      if (!t) return null;
+      if (!player.alive) return null;
+      g.use(i);
+      gearUpdate();
+      const n = ARMS[t.id].name, w = ARMS[t.id].kind === 'w';
+      return w ? (g.hand === i ? `YOU TAKE UP THE ${n}` : `YOU PUT AWAY THE ${n}`) : (g.worn === i ? `YOU PUT ON THE ${n}` : `YOU TAKE OFF THE ${n}`);
+    }
+    return useItem(bag, id, {
     player, knowledge, map: scene.map,
     pitchTent,
     lightTorch: () => { torch = 300; },
     cleanse: () => cleanse?.() ?? null,
-  }),
+  });
+  },
 };
 let cleanse = () => wonders.cleanse();  // holy water's work
 // What the player can't do just now (a sword on horseback), as a line on screen.
@@ -1342,12 +1405,11 @@ function wakeFromDream() {
   if (!d) return;
   dismount(true);
   bag.load(d.bag);
+  gearUpdate();
   if (horse) horse.ridden = false;
   horse = Horse.load(d.horse);
   const home = d.home && Number.isFinite(d.home.x) ? d.home : null;
   if (home) player.spawn = { x: home.x, z: home.z, yaw: home.yaw ?? 0, place: home.place };
-  const w = WEAPONS.find((x) => x.id === d.weapon);
-  if (w) player.equip(w);
   if ('tent' in d) {
     const now = changes.tents[me()] ?? null, then = d.tent;
     if (JSON.stringify(now) !== JSON.stringify(then)) { changed({ t: 'tent', u: me(), at: then }); tentTouched = true; }
@@ -1608,7 +1670,12 @@ function frame(now) {
       }
     }
     // Swings that connect this frame (anyone in a wedge in front, in reach).
-    for (const b of targets) if (b.alive && b.control.struck) meleeStrike(b, b === player ? targets : npcTargets);
+    gearUpdate();
+    for (const b of targets) {
+      if (!b.alive || !b.control.struck) continue;
+      const hits = meleeStrike(b, b === player ? targets : npcTargets);
+      if (b === player && hits) wearOut(bag.gear.held, 1);
+    }
     if (worldTargets) for (const b of npcs) if (b.alive && b.control.struck) meleeStrike(b, worldTargets);
     // NPC arrows and fire.
     const shooters = asGuest ? (pocket ? pocket.npcs : []) : pocket ? [...npcs, ...pocket.npcs] : npcs;
@@ -1646,11 +1713,11 @@ function frame(now) {
     f = d.map((v) => v / l);
   }
   const control = player.control;
-  if (control.shot && !paused) playerLoose(control.shot.power, eye, f);
+  if (control.shot && !paused) { playerLoose(control.shot.power, eye, f); wearOut(bag.gear.held, 1); }
   control.shot = null;
   // Fire only once the arm is up, so it doesn't come out of a lowered hand.
   const firing = !paused && control.firing && control.aimAmt > 0.6;
-  if (firing) breathe(dt, eye, f, targets);
+  if (firing) { breathe(dt, eye, f, targets); wearOut(bag.gear.held, dt); }
   if (!paused) player.flames.update(dt, land, targets, firing);
   const seen = castHere();
   renderer.lights.length = 0;
@@ -1739,7 +1806,7 @@ let previewTurn = 0;
 function previewFrame(dt) {
   if (!preview || !sameAppearance(preview.appearance, menu.look)) {
     const a = cleanAppearance(menu.look);
-    preview = { appearance: a, character: dress(a) };
+    preview = { appearance: a, character: dress(a, START_GEAR.find((id) => ARMS[id].kind === 'a')) }; // as they'll start: in the padded jacket
   }
   previewTurn += dt * 0.4;
   PREVIEW.x = scene.home.x + 3.6; PREVIEW.z = scene.home.z - 1.2;
@@ -1766,7 +1833,8 @@ requestAnimationFrame(frame);
 // Small hook for automated checks: lets a test place the camera directly.
 window.__w3dg = {
   // Walk straight into the land of a world with this seed, offline (tests).
-  testWorld(seed) {
+  testWorld(seed, look = null) {
+    myAppearance = look; dressedAs = undefined;
     enterLand({ seed });
     applySave(null);
     mode = 'game';
@@ -1774,5 +1842,5 @@ window.__w3dg = {
     player.frozen = false;
   },
   mapView, gameMenu, openGameMenu, closeGameMenu,
-  get horse() { return horse; }, get dream() { return dream; }, buyHorse, mountHorse, dismount, startTalk, myPose, pitchTent, packTent, trySleep, getUp, bedsNear, runCommand, findUse, talk, bagInfo,
+  get horse() { return horse; }, get dream() { return dream; }, gearUpdate, buyHorse, mountHorse, dismount, startTalk, myPose, pitchTent, packTent, trySleep, getUp, bedsNear, runCommand, findUse, talk, bagInfo,
   player, renderer, get scene() { return scene; }, sky, get npcs() { return npcs; }, get society() { return society; }, get pocket() { return pocket; }, get secrets() { return secrets; }, get changes() { return changes; }, get monsters() { return monsters; }, wonders, bag, teleport, use, enterPocket, leavePocket, pocketFor, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; }, setCam: (c) => { testCam = c; } };

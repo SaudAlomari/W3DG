@@ -8,6 +8,8 @@
 //   w, r, p, t     walk / run blends, walk-cycle phase, time (idle sway)
 //   hy, hp         head yaw / pitch
 //   a, wp          attack progress (-1 = not swinging), weapon id
+//   ar             a player's armour (gear.js id, or null): main.js dresses
+//                  their puppet in it
 //   b, ai, d, f    block, aim, bow draw, fire heat (0..1 each)
 //   ap, s, l       aim pitch, punching side, arrow on the string
 //   fl, fa, sk, g  flinch, fall (dead, or lying down), sink into the ground
@@ -38,6 +40,7 @@ export function playerPose(p) {
     ai: r3(c.aimAmt), d: r3(c.charge), f: r3(c.heat), ap: r3(p.pitch), s: c.side ?? 0, l: !!c.loaded,
     fl: r3(p.flinch * 0.7), fa: r3(Math.max(p.fall, p.lie ?? 0)), sk: r3(-(p.alt ?? 0) - (p.seat ?? 0) - (p.lie ?? 0) * (p.sleep?.lift ?? 0)), g: false,
     dd: !p.alive, sl: p.sleep && (p.lie ?? 0) > 0.8 ? 1 : 0, hd: !!p.hidden, rd: p.mount ? 1 : 0,
+    ar: p.armourId ?? null,
   };
 }
 

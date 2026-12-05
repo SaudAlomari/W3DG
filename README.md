@@ -373,6 +373,41 @@ Every weapon has a type, which decides how left click works:
 Weapons are listed in `src/weapons.js`; a new weapon of an existing type is
 one more entry there.
 
+## Arms and armour
+
+You own your weapons and armour now (`src/gear.js`). Every new character
+starts with a **shortsword** and a **padded jacket**; anything better is
+bought. Q / the wheel / the D-pad switch between the weapons you own (and
+bare hands). In the game menu's BAG, your arms and armour come first: pick
+one to take it in hand or put it on (again to put it away / take it off).
+
+| Thing | Sold by | Price | Notes |
+|-------|---------|-------|-------|
+| Shortsword | any smith | 12 | 14 damage, short reach |
+| Arming sword | any smith | 70 | 25 damage |
+| Longsword | city smiths | 170 | 36 damage, long reach, slow |
+| Hunting bow | city traders | 60 | |
+| Flame glove | city traders | 240 | |
+| Padded jacket | any smith | 15 | 12% less hurt |
+| Leather jerkin | smiths, city traders | 55 | 22% less hurt |
+| Mail hauberk | any smith | 140 | 35% less hurt |
+| Plate harness | city smiths | 320 | 50% less hurt |
+
+Prices go up with a greedy or wicked shopkeeper. Every town has a smith.
+
+**Wear.** Each blow a weapon lands, each arrow and each second of fire wears
+it a point; each hit you take wears your armour. The BAG shows how much is
+left (100% = as new). A thing worn down to 0% still works, at 10% of its
+strength, until a smith mends it (**MEND MY GEAR**, cheaper the less worn).
+Smiths and traders also buy arms and armour you aren't holding or wearing.
+Dying puts your gear back as it was when you last woke, wear and all.
+
+**Men and women.** The NEW CHARACTER page starts with BODY: MALE or FEMALE.
+Every armour has a man's and a woman's cut of the same thing: on a woman it
+is full length, down to the ankles, with full sleeves, and plain clothes are
+a long dress with long sleeves. Anyone can pick the COVERED hair (a linen
+coif). Characters from before this are male, with the starting kit.
+
 ## Combat
 
 You and every NPC have health, stamina and mana (bars bottom left for you;

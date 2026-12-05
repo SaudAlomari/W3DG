@@ -30,6 +30,8 @@ export const ITEMS = {
   relic: { name: 'OLD RELIC', worth: 60, about: 'A CROWN OF RUSTED GOLD.' },
 };
 
+import { Gear } from './gear.js';
+
 export const START_COINS = 15;
 export const HORSE_PRICE = 120;   // horses aren't carried: they follow you (horse.js)
 
@@ -46,7 +48,8 @@ export function itemAbout(id) {
 export const isItem = (id) => typeof id === 'string' && (id in ITEMS || /^map:\d{1,2}$/.test(id));
 
 export class Bag {
-  constructor() { this.coins = START_COINS; this.items = {}; }
+  // `gear`: your arms and armour, each with its own wear (gear.js).
+  constructor() { this.coins = START_COINS; this.items = {}; this.gear = new Gear(); }
 
   count(id) { return this.items[id] ?? 0; }
   add(id, n = 1) { if (isItem(id)) this.items[id] = Math.min(999, this.count(id) + n); }
@@ -63,9 +66,10 @@ export class Bag {
     return Object.keys(this.items).sort((a, b) => (a.startsWith('map') ? -1 : order.indexOf(a)) - (b.startsWith('map') ? -1 : order.indexOf(b)) || a.localeCompare(b));
   }
 
-  save() { return { c: this.coins, i: { ...this.items } }; }
+  save() { return { c: this.coins, i: { ...this.items }, g: this.gear.save() }; }
   load(b) {
     this.coins = START_COINS; this.items = {};
+    this.gear.load(b?.g);
     if (!b || typeof b !== 'object') return;
     if (Number.isFinite(b.c)) this.coins = Math.max(0, Math.min(99999, Math.floor(b.c)));
     if (b.i && typeof b.i === 'object') for (const [k, v] of Object.entries(b.i)) if (isItem(k) && Number.isInteger(v) && v > 0) this.items[k] = Math.min(999, v);

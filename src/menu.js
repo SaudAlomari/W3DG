@@ -630,12 +630,17 @@ export class Menu {
       case 'look': {
         // One row per option: LEFT / RIGHT (or clicking the < or > half)
         // steps through its values; A / Enter / a click steps forward.
+        // A woman has no BEARD row (and no beard).
         const x = 6, w = 172;
-        OPTIONS.forEach((o, i) => {
-          const change = (d) => { this.look[o.key] = (this.look[o.key] + d + o.values.length) % o.values.length; };
+        const rows = OPTIONS.filter((o) => !(o.key === 'beard' && this.look.sex === 1));
+        rows.forEach((o, i) => {
+          const change = (d) => {
+            this.look[o.key] = (this.look[o.key] + d + o.values.length) % o.values.length;
+            if (o.key === 'sex') { this.look.beard = 0; if (this.look.sex === 1 && this.look.hair === 0) this.look.hair = 1; }
+          };
           items.push({ x, y: 34 + i * 13, w, h: 11, label: o.label, detail: `< ${optionName(this.look, o)} >`, change, act: () => change(1) });
         });
-        const y = 34 + OPTIONS.length * 13 + 4;
+        const y = 34 + rows.length * 13 + 4;
         [['RANDOM', () => { this.look = randomAppearance(); }],
           [this.busy ? 'MAKING...' : 'CREATE CHARACTER', () => this.create()],
           ['BACK', () => this.back()]]
@@ -1032,7 +1037,7 @@ export class Menu {
       }
     }
     this.items.forEach((it, i) => this.drawItem(renderer, it, i === this.focus));
-    if (this.page === 'look') text(renderer, 'STARTS IN PLAIN CLOTHES', 92, 212, 1, C.dim, { align: 'center' });
+    if (this.page === 'look') text(renderer, 'STARTS WITH A SHORTSWORD', 92, 213, 1, C.dim, { align: 'center' });
     const kb = this.kb.open;
     // The keyboard covers the bottom: the note goes just above it.
     if (kb) this.kb.draw(renderer, { pad: !!this.pad() });

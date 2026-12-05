@@ -45,7 +45,7 @@ import { Character } from './character.js';
 import { Mesh } from './mesh.js';
 import { Texture } from './texture.js';
 import { resolveCircle, isFree, isPathClear } from './collide.js';
-import { WEAPONS, UNARMED, controlFor } from './weapons.js';
+import { NPC_WEAPONS, UNARMED, controlFor } from './weapons.js';
 import { Stats, canHurt } from './combat.js';
 import { Flames } from './flames.js';
 import { drawBowString } from './bow.js';
@@ -112,7 +112,7 @@ function tallOnly(colliders) {
 }
 
 export function randomWeapon() {
-  return WEAPONS[Math.floor(Math.random() * WEAPONS.length)];
+  return NPC_WEAPONS[Math.floor(Math.random() * NPC_WEAPONS.length)];
 }
 
 export class NPC {
@@ -129,6 +129,10 @@ export class NPC {
     this.collider = { type: 'circle', x, z, r: RADIUS };
     this.stats = new Stats({ health: TEMPERS[temper].health, stamina: 80, mana: 100 });
     this.power = POWER;
+    // What they wear takes a share off blows, like a player's armour
+    // (gear.js): plate like a plate harness, mail like a hauberk, a
+    // leather jerkin like leather. The dead keep what they were tuned to.
+    this.armourCut = look.undead || !look.skin ? 0 : look.armor ? 0.5 : look.outfit === 'peasant' ? 0 : look.jerkin ? 0.22 : 0.35;
     this.rand = mulberry(look.seed * 7919 + Math.floor(Math.random() * 1e6));
     this.primary = false;        // virtual buttons for the weapon controller
     this.secondary = false;
