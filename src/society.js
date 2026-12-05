@@ -63,8 +63,11 @@ export class Society {
 
   townOf(p) { return this.people.of(this.world.map.places[p.place]).town; }
 
+  // (Rain sends people indoors: the rain where their town is.)
   planFor(p) {
-    return plan(p, this.townOf(p), this.hour, this.wet);
+    const place = this.world.map.places[p.place];
+    const wet = place && this.wetAt ? this.wetAt(place.x, place.z) : this.wet;
+    return plan(p, this.townOf(p), this.hour, wet);
   }
 
   isDead(id) {
@@ -88,7 +91,7 @@ export class Society {
 
   update(dt) {
     const c = this.clock();
-    this.hour = c.hour; this.day = c.day; this.wet = c.wet;
+    this.hour = c.hour; this.day = c.day; this.wet = c.wet; this.wetAt = c.wetAt;
     this.timer -= dt;
     if (this.timer <= 0) { this.timer = 0.5; this.refresh(); }
     // Make one new body a frame.

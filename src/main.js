@@ -82,7 +82,7 @@ gameMenu.onClose = () => closeGameMenu();
 // whatever else lives near them. Whoever runs the world runs them.
 const clock = () => {
   const t = sky.clock();
-  return { hour: sky.tod * 24, day: Math.floor(t / DAY), hours: t / 60, wet: sky.rain > 0.35 };
+  return { hour: sky.tod * 24, day: Math.floor(t / DAY), hours: t / 60, wet: sky.rain > 0.35, wetAt: (x, z) => sky.weatherAt(x, z)[0] > 0.35 };
 };
 let society = new Society(scene, clock);
 society.player = player;
@@ -851,7 +851,7 @@ function updateHud(fps) {
   hudText.innerHTML =
     (netNote ? `<span style="color:#f97">${netNote}</span><br>` : '') +
     Object.entries(toggles).map(([c, n]) => flag(c, n)).join(' ') +
-    ` <span class="dim">[5] weather: ${sky.weatherName}${sky.forced || isGuest() ? '' : ' (auto)'} · [6] +2h · ${sky.clockText}</span><br>` +
+    ` <span class="dim">[5] weather: ${sky.weatherName} (region ${sky.regionOf(sky.x, sky.z).map((v) => v + 1).join('-')}${sky.forcedHere ? ', set' : ''}) · [6] +2h · ${sky.clockText}</span><br>` +
     `<span class="dim">${whereText()} · [E] talk / read / use · [Tab] game menu · [M] map</span><br>` +
     ` <span class="dim">[V] view ${VIEWS.indexOf(view.mode) + 1}: ${VIEW_NAMES[view.mode]} · [Q] ${player.weapon.name} · [P] ${paused ? 'resume' : 'pause'} · ${fps} fps · ${renderer.stats.triangles} tris</span>` +
     (touch.wanted ? `<br><span class="dim">touch: left thumb move · ❚❚ pause · ☰ game menu · drag right side to look · ATTACK ${player.weapon.type === 'melee' ? 'swing' : 'hold + drag to aim, let go to ' + (player.weapon.type === 'rapid' ? 'lower (let go and tap again quickly to breathe fire)' : 'shoot') + ', drop on ✕ to cancel'}</span>` : '') +
@@ -896,14 +896,15 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Minus' || e.code === 'NumpadSubtract') mapView.zoomBy(1 / 1.5);
 });
 
-// Testing the sky: [5] picks the weather (clear, rain, storm, then back to
-// the world's own schedule), [6] jumps two hours ahead. Only whoever runs
-// the world can (everyone else gets their sky).
+// Testing the sky: [5] picks the weather of the weather region you're in
+// (clear, rain, storm, then back to its own schedule), [6] jumps two hours
+// ahead. Only whoever runs the world can (everyone else gets their sky).
 function changeWeather() {
   if (isGuest()) { say('ONLY THE HOST CAN CHANGE THE WEATHER'); return; }
   const order = [null, ...WEATHERS];
-  sky.forced = order[(order.indexOf(sky.forced) + 1) % order.length];
-  say(sky.forced ? `WEATHER: ${sky.forced.toUpperCase()}` : 'WEATHER: THE WORLD\'S OWN AGAIN');
+  sky.forcedHere = order[(order.indexOf(sky.forcedHere) + 1) % order.length];
+  const [i, j] = sky.regionOf(sky.x, sky.z);
+  say(`REGION ${i + 1}-${j + 1} ` + (sky.forcedHere ? `WEATHER: ${sky.forcedHere.toUpperCase()}` : 'WEATHER: ITS OWN AGAIN'));
 }
 function skipTime() {
   if (isGuest()) { say('ONLY THE HOST CAN CHANGE THE TIME'); return; }
@@ -1842,9 +1843,11 @@ function frame(now) {
   const cast = castHere();
   const remoteList = remoteBodies();
   let targets = !asGuest ? bodies : [player, ...hittable()];
-  // The sky: ours by the world's clock (which stops while everyone is
-  // paused), or the host's once it's arrived.
-  if (asGuest && sky.synced) sky.animate(dt); else sky.tick(dt, !paused);
+  // The sky: by the world's clock (which stops while everyone is paused;
+  // a guest's is set from the host's as it arrives), and the weather of
+  // the place we're in (outside, if in a dungeon or on a sky island).
+  sky.at(pocket && pocketBack ? pocketBack.x : player.x, pocket && pocketBack ? pocketBack.z : player.z);
+  sky.tick(dt, !paused);
   // The land round us: what to draw, and what we can bump into.
   land.update(player.x, player.z, renderer.fog.far);
   if (!paused) {
@@ -2018,6 +2021,7 @@ function finish(dt) {
 // middle of the title screen's own world's first village, under its sky.
 function titleFrame(dt) {
   time += dt;
+  sky.at(scene.home.x, scene.home.z);
   sky.tick(dt);
   if (menu.page === 'look' && menu.look) { previewFrame(dt); return; }
   const a = time * 0.06 + 0.6, r = 6.5;
