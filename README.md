@@ -108,7 +108,9 @@ back in, and one of them takes over running the world.
 Everyone sees everyone move, swing, aim and block. The NPCs see, chase and
 hit every player, guests included. A guest's blows, arrows and fire on
 the host's hostile NPCs are sent to the host's browser, which works them
-out, and what a guest kills is theirs. Players can't hurt each other. Every
+out, and what a guest kills is theirs. Everyone sees everyone's arrows
+fly and fire burn (players' and NPCs'), an NPC a guest talks to stops and
+faces them, and guests see NPC health bars. Players can't hurt each other. Every
 player, host or guest, saves their own character into the world.
 
 **Pausing with others:** the world only stops when *every* player in it

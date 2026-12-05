@@ -34,6 +34,8 @@
 //                                              passes on one for a guest, stamping `by`
 //                                              with who sent it; whoever it's for checks
 //                                              with the server that `by` is an admin
+//   both ways        { t: 'shot', a: [nock, vel] }  an arrow loosed, for show (the
+//                                              host passes a guest's on to the rest)
 //   joiner -> host   { t: 'act', a }           I hit an NPC / woke an ancient lord
 //                                              (Guest.sendAct)
 //   joiner -> host   { t: 'wc', c }            something I changed in the world; the
@@ -169,6 +171,7 @@ export class Host {
       else if (m.t === 'wc' && g.state === 'in') this.on.worldChange?.(m.c, g.id);
       else if (m.t === 'cmd' && g.state === 'in') this.on.command?.({ ...m, by: g.id });
       else if (m.t === 'act' && g.state === 'in') this.on.act?.(m.a, g);
+      else if (m.t === 'shot' && g.state === 'in') { this.on.shot?.(m.a); this.shot(m.a, g.num); }
     };
     g.ch.onclose = () => this.drop(g);
     pc.onicecandidate = (e) => { if (e.candidate) this.lobby.send(g.id, { t: 'ice', c: e.candidate.toJSON() }); };
@@ -228,6 +231,12 @@ export class Host {
   hit(num, h) {
     const g = this.players.find((x) => x.num === num);
     if (g) send(g.ch, { t: 'hit', amount: h.amount, dx: h.dx, dz: h.dz, kind: h.kind });
+  }
+
+  // An arrow loosed in the world (by us, an NPC, or guest `except`), so
+  // everyone sees it fly: [nock, velocity].
+  shot(a, except = -1) {
+    for (const g of this.players) if (g.num !== except) send(g.ch, { t: 'shot', a });
   }
 
   // Hand guest number `num` what they got off something they killed in
@@ -336,6 +345,7 @@ export class Guest {
     else if (m.t === 'wc' && this.state === 'in') this.on.changes?.(m.c);
     else if (m.t === 'cmd' && this.state === 'in') this.on.command?.(m);
     else if (m.t === 'gift' && this.state === 'in') this.on.gift?.(m.l);
+    else if (m.t === 'shot' && this.state === 'in') this.on.shot?.(m.a);
   }
 
   // An admin's command for someone else in the world (the host passes it on).
@@ -349,6 +359,11 @@ export class Guest {
   // ancient lord, ancients.js).
   sendAct(a) {
     if (this.state === 'in') send(this.ch, { t: 'act', a });
+  }
+
+  // An arrow we loosed (the host shows it and passes it on).
+  sendShot(a) {
+    if (this.state === 'in') send(this.ch, { t: 'shot', a });
   }
 
   sendChange(c) {

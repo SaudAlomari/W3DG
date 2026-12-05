@@ -15,7 +15,11 @@
 //   fl, fa, sk, g  flinch, fall (dead, or lying down), sink into the ground
 //                  (negative: raised, on a bed or flying), gone
 // NPCs also send:
-//   hl, dead, ho   health (0..1), dead, hostile (1: a guest's blows can land)
+//   hl, dead       health (0..1), dead
+//   ho, fo         temper (0 weak, 1 hostile: a guest's blows can land, 2
+//                  defensive), fighting someone
+// Both, while breathing fire:
+//   fd             which way the fire goes (unit vector): everyone sees it
 // Players also send:
 //   dd             dead
 //   sl             asleep (1), for sleeping through the night together
@@ -28,6 +32,8 @@ import { WEAPONS, MONSTER_WEAPONS } from './weapons.js';
 import { blobShadow, translationXZ } from './npc.js';
 import { drawBowString } from './bow.js';
 import { text, rgb } from './font.js';
+import { GLOVE_TIP } from './glove.js';
+import { transformPoint } from './character.js';
 
 const r3 = (v) => Math.round((v ?? 0) * 1000) / 1000;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -42,7 +48,7 @@ export function playerPose(p) {
     ai: r3(c.aimAmt), d: r3(c.charge), f: r3(c.heat), ap: r3(p.pitch), s: c.side ?? 0, l: !!c.loaded,
     fl: r3(p.flinch * 0.7), fa: r3(Math.max(p.fall, p.lie ?? 0)), sk: r3(-(p.alt ?? 0) - (p.seat ?? 0) - (p.lie ?? 0) * (p.sleep?.lift ?? 0)), g: false,
     dd: !p.alive, sl: p.sleep && (p.lie ?? 0) > 0.8 ? 1 : 0, hd: !!p.hidden, rd: p.mount ? 1 : 0,
-    ar: p.armourId ?? null,
+    ar: p.armourId ?? null, ...(p.fireDir ? { fd: p.fireDir.map(r3) } : {}),
   };
 }
 
@@ -54,7 +60,8 @@ export function npcPose(n) {
     hy: r3(n.headYaw), hp: r3(n.headPitch), a: r3(n.attack), wp: n.weapon.id, b: r3(n.blockAmt),
     ai: r3(c.aimAmt), d: r3(c.charge), f: r3(c.heat), ap: r3(n.aimPitch), s: c.side ?? 0, l: !!c.loaded,
     fl: r3(n.flinch), fa: r3(Math.max(n.fall, n.lying ?? 0)), sk: r3(n.sink - (n.lying ?? 0) * (n.liftY ?? 0)), g: !!n.gone,
-    hl: r3(n.stats.health / n.stats.max.health), dead: !!n.dead, ho: n.temper === 'hostile' ? 1 : 0,
+    hl: r3(n.stats.health / n.stats.max.health), dead: !!n.dead,
+    ho: n.temper === 'hostile' ? 1 : n.temper === 'defensive' ? 2 : 0, fo: n.foe ? 1 : 0, ...(n.fireDir ? { fd: n.fireDir.map(r3) } : {}),
   };
 }
 
@@ -115,6 +122,8 @@ export class Puppet {
     });
     this.character.draw(renderer, this.x, this.z, this.h, groundY(this.x, this.z) - (p.sk ?? 0));
     if (def.strung) drawBowString(renderer, this.character, { loaded: p.l, aimAmt: p.ai }, eye);
+    // Where their fire comes out (main.js draws it from the pose's `fd`).
+    this.muzzle = def.beam && this.character.joint?.held?.world ? transformPoint(this.character.joint.held.world, GLOVE_TIP) : null;
   }
 
   // The name floating over their head (after the 3D drawing, like HUD bars).
