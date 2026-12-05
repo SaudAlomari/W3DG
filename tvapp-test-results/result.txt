@@ -1,0 +1,54 @@
+installed: package:/data/app/~~p3onfQsmmhDk_mWN1o1rUQ==/io.github.saudalomari.w3dg-dOZ3xhJQYjKpPqgwSbMtoA==/base.apk
+leanback launcher entry: 10
+game resumed:       topResumedActivity=ActivityRecord{840198f u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity t7}
+input devices:     KeyEvent(deviceId=15, eventTime=115087376000, source=KEYBOARD | GAMEPAD, displayId=-1, action=DOWN, flags=0x00000008, keyCode=BUTTON_SELECT(109), scanCode=314, metaState=0x00000000, repeatCount=0), policyFlags=0x62000001, age=6777ms
+    KeyEvent(deviceId=15, eventTime=115488510509, source=KEYBOARD | GAMEPAD, displayId=-1, action=DOWN, flags=0x00000088, keyCode=BUTTON_SELECT(109), scanCode=314, metaState=0x00000000, repeatCount=1), policyFlags=0x42000001, age=6376ms
+    KeyEvent(deviceId=15, eventTime=115539356802, source=KEYBOARD | GAMEPAD, displayId=-1, action=DOWN, flags=0x00000008, keyCode=BUTTON_SELECT(109), scanCode=314, metaState=0x00000000, repeatCount=2), policyFlags=0x42000001, age=6325ms
+    KeyEvent(deviceId=15, eventTime=115590212508, source=KEYBOARD | GAMEPAD, displayId=-1, action=DOWN, flags=0x00000008, keyCode=BUTTON_SELECT(109), scanCode=314, metaState=0x00000000, repeatCount=3), policyFlags=0x42000001, age=6274ms
+    KeyEvent(deviceId=15, eventTime=115642433339, source=KEYBOARD | GAMEPAD, displayId=-1, action=DOWN, flags=0x00000008, keyCode=BUTTON_SELECT(109), scanCode=314, metaState=0x00000000, repeatCount=4), policyFlags=0x42000001, age=6222ms
+still in app after pad B:     topResumedActivity=ActivityRecord{5b04989 u0 io.github.saudalomari.w3dg/.MainActivity t9}
+--- page reports ---
+0.00 START ua=Mozilla/5.0 (Linux; Android 14; sdk_gphone64_x86_64 Build/UE1A.230829.050; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/113.0.5672.136 Mobile Safari/537.36 W3DG-TV/1 localStorage=yes rtc=yes getGamepads=function
+0.04 DATACHANNEL offer=yes
+13.79 CONNECTED Xbox 360 Controller (STANDARD GAMEPAD Vendor: 045e Product: 028e) mapping=standard
+13.79 PAD id=Xbox 360 Controller (STANDARD GAMEPAD Vendor: 045e Product: 028e) mapping=standard pressed=[0] axes=0.00,0.00,0.00,0.00
+14.38 PAD id=Xbox 360 Controller (STANDARD GAMEPAD Vendor: 045e Product: 028e) mapping=standard pressed=[] axes=0.00,0.00,0.00,0.00
+15.18 PAD id=Xbox 360 Controller (STANDARD GAMEPAD Vendor: 045e Product: 028e) mapping=standard pressed=[1] axes=0.00,0.00,0.00,0.00
+15.78 PAD id=Xbox 360 Controller (STANDARD GAMEPAD Vendor: 045e Product: 028e) mapping=standard pressed=[] axes=0.00,0.00,0.00,0.00
+16.58 PAD id=Xbox 360 Controller (STANDARD GAMEPAD Vendor: 045e Product: 028e) mapping=standard pressed=[9] axes=0.00,0.00,0.00,0.00
+17.18 PAD id=Xbox 360 Controller (STANDARD GAMEPAD Vendor: 045e Product: 028e) mapping=standard pressed=[] axes=0.00,0.00,0.00,0.00
+17.98 PAD id=Xbox 360 Controller (STANDARD GAMEPAD Vendor: 045e Product: 028e) mapping=standard pressed=[8] axes=0.00,0.00,0.00,0.00
+18.58 PAD id=Xbox 360 Controller (STANDARD GAMEPAD Vendor: 045e Product: 028e) mapping=standard pressed=[] axes=0.00,0.00,0.00,0.00
+19.41 PAD id=Xbox 360 Controller (STANDARD GAMEPAD Vendor: 045e Product: 028e) mapping=standard pressed=[7] axes=1.00,0.00,0.00,-1.00
+20.91 PAD id=Xbox 360 Controller (STANDARD GAMEPAD Vendor: 045e Product: 028e) mapping=standard pressed=[] axes=0.00,0.00,0.00,0.00
+--- app key log ---
+12-05 16:14:29.024  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_A action=0 used=true
+12-05 16:14:29.405  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_A action=0 used=true
+12-05 16:14:29.457  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_A action=0 used=true
+12-05 16:14:29.508  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_A action=0 used=true
+12-05 16:14:29.558  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_A action=0 used=true
+12-05 16:14:29.599  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_A action=1 used=true
+12-05 16:14:30.399  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_A action=0 used=true
+12-05 16:14:30.800  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_A action=0 used=true
+12-05 16:14:30.850  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_A action=0 used=true
+12-05 16:14:30.902  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_A action=0 used=true
+12-05 16:14:30.955  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_A action=0 used=true
+12-05 16:14:30.999  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_A action=1 used=true
+12-05 16:14:31.799  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_B action=0 used=true
+12-05 16:14:32.199  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_B action=0 used=true
+12-05 16:14:32.250  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_B action=0 used=true
+12-05 16:14:32.301  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_B action=0 used=true
+12-05 16:14:32.352  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_B action=0 used=true
+12-05 16:14:32.400  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_B action=1 used=true
+12-05 16:14:33.200  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_START action=0 used=true
+12-05 16:14:33.601  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_START action=0 used=true
+12-05 16:14:33.651  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_START action=0 used=true
+12-05 16:14:33.705  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_START action=0 used=true
+12-05 16:14:33.755  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_START action=0 used=true
+12-05 16:14:33.799  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_START action=1 used=true
+12-05 16:14:34.601  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_SELECT action=0 used=true
+12-05 16:14:35.000  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_SELECT action=0 used=true
+12-05 16:14:35.051  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_SELECT action=0 used=true
+12-05 16:14:35.105  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_SELECT action=0 used=true
+12-05 16:14:35.155  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_SELECT action=0 used=true
+12-05 16:14:35.199  6149  6149 D W3DG    : pad key KEYCODE_BUTTON_SELECT action=1 used=true
