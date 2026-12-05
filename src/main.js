@@ -265,7 +265,10 @@ function hostTick() {
   }
   if (host.players.length) {
     // Each guest gets the NPCs near them.
-    const poses = npcs.map((n) => [n, { ...npcPose(n), i: n.id, k: n.kindKey }]);
+    // (And the dead in any dungeon or sky island someone's in.)
+    const all = [...npcs];
+    for (const P of pockets.values()) all.push(...P.npcs);
+    const poses = all.map((n) => [n, { ...npcPose(n), i: n.id, k: n.kindKey }]);
     host.broadcast(myPose(), (g) => {
       const at = g.pose;
       if (!at) return [];
@@ -294,6 +297,7 @@ function guestWorld(m) {
       npcPuppets.set(pose.i, pp = new Puppet(body, pose.i % 997));
       pp.id = pose.i;
       pp.person = society.people.person(pose.i);
+      pp.kind = pose.k ?? null;
     }
     pp.set(pose);
   }
@@ -336,15 +340,15 @@ class PuppetBody {
   onHit() {}
 }
 // The host's NPCs as things to hit (as a guest, out in the world).
-const hittable = () => (isGuest() && !pocket ? [...npcPuppets.values()].map((pp) => (pp.body ??= new PuppetBody(pp))) : []);
+const hittable = () => (isGuest() ? [...npcPuppets.values()].map((pp) => (pp.body ??= new PuppetBody(pp))) : []);
 // What the aim and arrows can land on.
-const aimBodies = () => (isGuest() && !pocket ? hittable() : castHere());
+const aimBodies = () => (isGuest() ? hittable() : castHere());
 
 // Other players and (as a guest) the host's NPCs breathing fire: drawn
 // from their poses (`fd`), for show (the burning is done where they're run).
 function firePuppets() {
   const list = [...others.values()];
-  if (isGuest() && !pocket) list.push(...npcPuppets.values());
+  if (isGuest()) list.push(...npcPuppets.values());
   return list;
 }
 function puppetFire(dt) {
@@ -356,6 +360,14 @@ function puppetFire(dt) {
     if (firing) p.flames.fire(p.muzzle, dir, weaponById(p.pose.wp)?.range ?? 8, dt, land, [], p, 0);
     p.flames.update(dt, land, [], firing);
   }
+}
+
+// Hosting: one of the NPCs we run, in the world or a pocket, by its id.
+function npcById(id) {
+  const n = society.byId.get(id);
+  if (n) return n;
+  for (const P of pockets.values()) for (const m of P.npcs) if (m.id === id) return m;
+  return null;
 }
 
 // Hosting: a guest did something to our world.
@@ -370,7 +382,7 @@ function guestAct(a, g) {
   }
   if (a.k === 'summon' && [0, 1, 2].includes(a.i)) { ancients?.start(a.i); return; }
   if (a.k !== 'hit' || !Number.isInteger(a.i)) return;
-  const npc = society.byId.get(a.i), by = remotes.get(g.num);
+  const npc = npcById(a.i), by = remotes.get(g.num);
   if (!npc || !npc.alive || !by || Math.hypot(npc.x - by.x, npc.z - by.z) > 20) return;
   const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
   const d = Math.hypot(n(a.dx), n(a.dz)) || 1;
@@ -1226,7 +1238,7 @@ function dismount(quiet = false) {
 
 // Your pose for the others: your horse goes with it.
 function myPose() {
-  return { ...playerPose(player), hs: horse ? horse.pose() : null };
+  return { ...playerPose(player), hs: horse ? horse.pose() : null, ...(pocket ? { pk: pocket.key } : {}) };
 }
 
 // Other players' horses, from their poses.
@@ -1484,9 +1496,8 @@ function enterPocket(p) {
   pocketBack = { x: player.x, z: player.z, yaw: player.yaw };
   pocket = p; land = p;
   setWorld(p);
-  p.onDeath = onDeath;
-  p.npcs.length = 0; p.queue.length = 0;
-  for (const r of p.rooms) r.woken = false;
+  // (Its dead are whoever runs the world's to run, for everyone in it: see
+  // runPockets. A guest sees them as puppets.)
   player.x = p.spawn.x; player.z = p.spawn.z; player.yaw = p.spawn.yaw; player.heading = p.spawn.yaw + Math.PI;
   p.at = null;
   p.update(player.x, player.z, 0);
@@ -1496,7 +1507,6 @@ function enterPocket(p) {
 function leavePocket(quiet = false) {
   if (!pocket) return;
   for (const n of pocket.npcs) arrows.drop(n.character);
-  pocket.npcs.length = 0;
   pocket = null; land = scene;
   setWorld(scene);
   if (!quiet && pocketBack) teleport(pocketBack.x, pocketBack.z, pocketBack.yaw + Math.PI);
@@ -1556,17 +1566,80 @@ function pocketFor(kind, thing) {
   let p = pockets.get(k);
   if (!p) {
     p = kind === 'dungeon' ? makeDungeon(thing, scene) : makeIsland(thing, scene);
+    p.onDeath = onDeath;
     pockets.set(k, p);
-    if (pockets.size > 3) pockets.delete(pockets.keys().next().value);
+    // Forget the oldest one nobody is in.
+    if (pockets.size > 8) for (const [key, q] of pockets) if (q !== p && q !== pocket && !q.npcs.length) { pockets.delete(key); break; }
   }
   return p;
+}
+
+// A pocket by its key ("dungeon:4", "isle:1"), as another player's pose
+// names it.
+function pocketByKey(key) {
+  const m = /^(dungeon|isle):(\d{1,4})$/.exec(String(key));
+  if (!m) return null;
+  if (m[1] === 'dungeon') { const p = scene.map.places[+m[2]]; return p?.kind === 'dungeon' ? pocketFor('dungeon', p) : null; }
+  const isl = secrets?.islands[+m[2]];
+  return isl ? pocketFor('isle', isl) : null;
+}
+
+// Back as it was: nobody's in it now (its dead rise again next time).
+function resetPocket(P) {
+  for (const n of P.npcs) arrows.drop(n.character);
+  P.npcs.length = 0; P.queue.length = 0;
+  for (const r of P.rooms) r.woken = false;
+}
+
+// Whoever runs the world runs every dungeon and sky island a player is in,
+// for all the players in it: the dead wake as anyone comes near, and go for
+// whoever is nearest (you, or a guest: their browser takes the hits). The
+// guests see them as puppets, like the world's NPCs. One nobody's in goes
+// back as it was. Returns the other players in your own pocket (for your
+// arrows).
+let pocketRemotes = [];
+function runPockets(dt, remoteList) {
+  const inside = new Map();
+  const add = (P, b) => { if (!inside.has(P)) inside.set(P, []); inside.get(P).push(b); };
+  if (pocket) add(pocket, player);
+  for (const r of remoteList) { const P = pocketByKey(r.puppet.pose?.pk); if (P) add(P, r); }
+  pocketRemotes = pocket ? (inside.get(pocket) ?? []).filter((b) => b !== player) : [];
+  for (const P of pockets.values()) {
+    const who = inside.get(P);
+    if (!who) { if (P.npcs.length || P.queue.length || P.rooms.some((r) => r.woken)) resetPocket(P); continue; }
+    // (Heights and walls are that pocket's while it runs.)
+    if (P !== pocket) setWorld(P);
+    const ar = P === pocket ? arrows : (P.arrows ??= new Arrows());
+    for (const b of who) if (b.alive) P.tick(b.x, b.z);
+    const cols = [...who.map((b) => (b === player ? playerCollider : { type: 'circle', x: b.x, z: b.z, r: 0.35 })), ...P.npcs.map((n) => n.collider)];
+    const tg = [...who, ...P.npcs];
+    for (const npc of P.npcs) {
+      let foe = null, bd = Infinity;
+      for (const b of who) { const d = Math.hypot(b.x - npc.x, b.z - npc.z); if (b.alive && !b.hidden && d < bd) { bd = d; foe = b; } }
+      if (bd > 40 && npc.alive) continue;
+      npc.update(dt, P.collidersAt(npc.x, npc.z), cols, foe ?? who[0], P.npcs);
+      const c = npc.control;
+      if (npc.alive && c.struck) meleeStrike(npc, tg);
+      if (c.shot && npc.alive && npc.aimTarget) npcLoose(npc, c.shot.power, ar);
+      c.shot = null;
+      if (npc.flames) {
+        const firing = npc.alive && c.firing && c.aimAmt > 0.6 && !!npc.aimTarget;
+        if (firing) npcBreathe(dt, npc, tg, P); else npc.fireDir = null;
+        npc.flames.update(dt, P, tg, firing);
+      }
+      if (npc.vanished) { ar.drop(npc.character); npc.vanished = false; }
+    }
+    if (P !== pocket) { ar.update(dt, P, tg); setWorld(land); }
+  }
 }
 
 // Using things in a pocket: the way out, the hoard.
 function pocketAct(act) {
   if (act === 'out') return leavePocket();
   if (act !== 'hoard') return;
-  const lord = pocket.npcs.find((n) => n.monster === 'lord' && n.alive);
+  const lord = isGuest()
+    ? [...npcPuppets.values()].find((p) => String(p.kind).startsWith('lord.') && p.visible && !p.pose.dead)
+    : pocket.npcs.find((n) => n.monster === 'lord' && n.alive);
   if (lord && Math.hypot(lord.x - player.x, lord.z - player.z) < 12) return tell('THE DEAD LORD STANDS OVER HIS HOARD.');
   if (changes.isLooted(pocket.key)) return tell('IT HAS BEEN EMPTIED. SOMEONE GOT HERE FIRST.');
   changed({ t: 'loot', key: pocket.key });
@@ -1645,7 +1718,7 @@ function whiteout(k) {
 // Loose an arrow from `from` so it comes down on `target`: aimed straight
 // at it with a little loft added so gravity brings it down right there.
 // `f` is the aim direction, used if the target is right in your face.
-function loose(shooter, power, from, target, f) {
+function loose(shooter, power, from, target, f, ar = arrows) {
   let d = [target[0] - from[0], target[1] - from[1], target[2] - from[2]];
   let len = Math.hypot(...d);
   // Something right in your face: just shoot straight along the aim.
@@ -1653,18 +1726,17 @@ function loose(shooter, power, from, target, f) {
   const speed = 16 + 36 * power;
   const t = len / speed;
   const vel = [d[0] / len * speed, d[1] / len * speed + GRAVITY * t / 2, d[2] / len * speed];
-  arrows.fire(from, vel, shooter, arrowDamage(shooter.weapon, power) * shooter.power);
-  // Out in the world, everyone else sees it fly too.
-  if (shooter === player ? !pocket : !shooter.pocketed) {
-    const a = [from.map(r3), vel.map(r3)];
-    if (host) host.shot(a); else if (isGuest()) guest.sendShot(a);
-  }
+  ar.fire(from, vel, shooter, arrowDamage(shooter.weapon, power) * shooter.power);
+  // Everyone else sees it fly too (whoever's near: in the world, or in the
+  // same dungeon or sky island).
+  const a = [from.map(r3), vel.map(r3)];
+  if (host) host.shot(a); else if (isGuest()) guest.sendShot(a);
 }
 
 // An arrow someone else loosed in the world: [nock, velocity].
 function showShot(a) {
   const ok = (v) => Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) < 5000);
-  if (pocket || !Array.isArray(a) || !ok(a[0]) || !ok(a[1])) return;
+  if (!Array.isArray(a) || !ok(a[0]) || !ok(a[1])) return;
   if (Math.hypot(a[0][0] - player.x, a[0][2] - player.z) > 120) return;
   arrows.show(a[0], a[1]);
 }
@@ -1678,13 +1750,13 @@ function playerLoose(power, eye, f) {
 
 // An NPC's arrow goes at its foe's chest, scattered more the further off
 // the foe is.
-function npcLoose(npc, power) {
+function npcLoose(npc, power, ar = arrows) {
   const from = npc.nock ?? [npc.x, 1.4, npc.z];
   const t = npc.aimTarget;
   const spread = 0.12 + 0.03 * Math.hypot(t[0] - npc.x, t[2] - npc.z);
   const target = [t[0] + (Math.random() - 0.5) * 2 * spread, t[1] + (Math.random() - 0.5) * 1.4 * spread, t[2] + (Math.random() - 0.5) * 2 * spread];
   const d = [target[0] - from[0], target[1] - from[1], target[2] - from[2]], l = Math.hypot(...d);
-  loose(npc, power, from, target, [d[0] / l, d[1] / l, d[2] / l]);
+  loose(npc, power, from, target, [d[0] / l, d[1] / l, d[2] / l], ar);
 }
 
 // Where the middle of the screen is pointing, up to `reach` metres past the
@@ -1710,13 +1782,13 @@ function breathe(dt, eye, f, targets) {
 }
 
 // An NPC breathes fire at its foe.
-function npcBreathe(dt, npc, targets) {
+function npcBreathe(dt, npc, targets, where = land) {
   const w = npc.weapon;
   const from = npc.muzzle ?? [npc.x, 1.4, npc.z];
   const t = npc.aimTarget;
   const d = [t[0] - from[0], t[1] - from[1], t[2] - from[2]], l = Math.hypot(...d) || 1;
   npc.fireDir = [d[0] / l, d[1] / l, d[2] / l];
-  npc.flames.fire(from, npc.fireDir, w.range, dt, land, targets, npc, w.damage * npc.power);
+  npc.flames.fire(from, npc.fireDir, w.range, dt, where, targets, npc, w.damage * npc.power);
 }
 
 // Aim reticle: four short ticks round the centre that close in as the
@@ -1738,7 +1810,7 @@ function reticle({ close, full, hot }) {
 
 // The NPCs where you are: a pocket's own, or (running the world) the
 // world's. A guest sees the world's as puppets instead.
-const castHere = () => (pocket ? pocket.npcs : isGuest() ? [] : npcs);
+const castHere = () => (isGuest() ? [] : pocket ? pocket.npcs : npcs);
 
 let time = 0, last = performance.now(), frames = 0, fpsTimer = 0, fps = 0;
 
@@ -1769,7 +1841,7 @@ function frame(now) {
   // the NPCs' hits can land on the other players too.
   const cast = castHere();
   const remoteList = remoteBodies();
-  let targets = pocket || !asGuest ? bodies : [player, ...hittable()];
+  let targets = !asGuest ? bodies : [player, ...hittable()];
   // The sky: ours by the world's clock (which stops while everyone is
   // paused), or the host's once it's arrived.
   if (asGuest && sky.synced) sky.animate(dt); else sky.tick(dt, !paused);
@@ -1788,19 +1860,18 @@ function frame(now) {
       society.update(dt);
       monsters?.update(dt);
     }
-    pocket?.tick(player.x, player.z);
     bodies = [player, ...cast];
     if (!pocket) knowledge.visit(player.x, player.z);
     wonders.update(dt);
     // Walked off (or they went for you, or died): the conversation ends.
     if (talk.open && talking && (Math.hypot(talking.x - player.x, talking.z - player.z) > 4 || talking.foe || (talking.alive === false) || talking.pose?.dead)) talk.close();
     torch = Math.max(0, torch - dt);
-    targets = pocket || !asGuest ? bodies : [player, ...hittable()];
-    const npcTargets = asGuest && !pocket ? targets : !pocket && remoteList.length ? bodies.concat(remoteList) : bodies;
+    targets = !asGuest ? bodies : [player, ...hittable()];
+    const npcTargets = asGuest ? targets : !pocket && remoteList.length ? bodies.concat(remoteList) : bodies.concat(pocketRemotes);
     // Hosting from inside a pocket: the world's NPCs still go after the others.
     const worldTargets = pocket && !asGuest ? [...npcs, ...remoteList] : null;
     const otherCol = otherColliders();
-    const npcCol = asGuest && !pocket ? [...npcPuppets.values()].filter((p) => p.visible && !p.pose.dead && !(p.pose.fa > 0.5)).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.3 })) : cast.filter((n) => !n.lying).map((n) => n.collider);
+    const npcCol = asGuest ? [...npcPuppets.values()].filter((p) => p.visible && !p.pose.dead && !(p.pose.fa > 0.5)).map((p) => ({ type: 'circle', x: p.x, z: p.z, r: 0.3 })) : cast.filter((n) => !n.lying).map((n) => n.collider);
     const wasAt = [player.x, player.z];
     player.update(dt, land.colliders.concat(npcCol, otherCol, tentColliders(player.x, player.z)));
     if (player.mount) {
@@ -1830,26 +1901,22 @@ function frame(now) {
         npc.update(dt, cols, dynamic, nearestPlayer(npc, remoteList), npcs);
       }
     }
-    if (pocket) {
-      const dynamic = [playerCollider, ...pocket.npcs.map((n) => n.collider), ...otherCol];
-      for (const npc of pocket.npcs) {
-        if (Math.hypot(npc.x - player.x, npc.z - player.z) > 40) continue;
-        npc.update(dt, pocket.collidersAt(npc.x, npc.z), dynamic, player, pocket.npcs);
-      }
-    }
+    // The dungeons and sky islands players are in.
+    if (!asGuest) runPockets(dt, remoteList);
     // Swings that connect this frame (anyone in a wedge in front, in reach).
     gearUpdate();
     for (const b of targets) {
-      if (!b.alive || !b.control.struck) continue;
+      // (A pocket's dead swing in runPockets.)
+      if (!b.alive || !b.control.struck || b.pocketed) continue;
       const hits = meleeStrike(b, b === player ? targets : npcTargets);
       if (b === player && hits) wearOut(bag.gear.held, 1);
     }
     if (worldTargets) for (const b of npcs) if (b.alive && b.control.struck) meleeStrike(b, worldTargets);
     // NPC arrows and fire.
-    const shooters = asGuest ? (pocket ? pocket.npcs : []) : pocket ? [...npcs, ...pocket.npcs] : npcs;
+    const shooters = asGuest ? [] : npcs;
     for (const npc of shooters) {
       const c = npc.control;
-      const tg = npc.pocketed ? bodies : worldTargets ?? npcTargets;
+      const tg = worldTargets ?? npcTargets;
       if (c.shot && npc.alive && npc.aimTarget) npcLoose(npc, c.shot.power);
       c.shot = null;
       if (!npc.flames) continue;
@@ -1912,7 +1979,7 @@ function frame(now) {
     if (horse && Math.hypot(horse.x - eye[0], horse.z - eye[2]) < far) horse.draw(renderer);
     for (const h of horsePuppets.values()) if (Math.hypot(h.x - eye[0], h.z - eye[2]) < far) h.draw(renderer);
   }
-  if (asGuest && !pocket) for (const p of npcPuppets.values()) p.draw(renderer, eye);
+  if (asGuest) for (const p of npcPuppets.values()) p.draw(renderer, eye);
   else for (const npc of seen) npc.draw(renderer, eye);
   for (const p of others.values()) p.draw(renderer, eye);
   player.draw(renderer, cam.firstPerson, cam.hideHead, eye);
@@ -1927,7 +1994,7 @@ function frame(now) {
   whiteout(wonders.whiteout);
   drawSleep();
   for (const p of others.values()) p.label(renderer);
-  if (!menu.active) hud.draw(renderer, player, asGuest && !pocket ? hittable() : seen);
+  if (!menu.active) hud.draw(renderer, player, asGuest ? hittable() : seen);
   if (!menu.active && !gameMenu.open) ancients?.hud(renderer);
   if (!menu.active && !gameMenu.open && !pocket) drawCompass(renderer, player, scene.map, knowledge, mapView.waypoint, time);
   if (!menu.active) drawPrompts();

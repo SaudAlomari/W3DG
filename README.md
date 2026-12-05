@@ -110,7 +110,10 @@ hit every player, guests included. A guest's blows, arrows and fire on
 the host's hostile NPCs are sent to the host's browser, which works them
 out, and what a guest kills is theirs. Everyone sees everyone's arrows
 fly and fire burn (players' and NPCs'), an NPC a guest talks to stops and
-faces them, and guests see NPC health bars. Players can't hurt each other. Every
+faces them, and guests see NPC health bars. Dungeons and sky islands are
+shared too: the host runs the dead inside for whoever is in there, so
+players who go down together fight the same monsters, and once nobody is
+left inside it goes back as it was. Players can't hurt each other. Every
 player, host or guest, saves their own character into the world.
 
 **Pausing with others:** the world only stops when *every* player in it
@@ -273,7 +276,8 @@ night, **ghouls** in the marsh. They come looking for you.
   different in each: a maze of stone rooms, torches here and there,
   pillared halls, tombs, the dead and spiders waiting, and in the hall
   furthest from the stairs, the dead lord and his hoard. A hoard can be
-  emptied once, for everyone.
+  emptied once, for everyone. Players who go down the same door are in
+  the same halls with the same dead.
 - **Cursed ruins**: the air goes red, it saps you while you stay, and at
   night skeletons rise there. Holy water (from a priest), used there from
   the bag, lifts the curse for good.
