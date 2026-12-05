@@ -106,6 +106,9 @@ const LIST_PAGE = 8;  // users shown a page
 // Gamepad (standard mapping).
 const PAD = { A: 0, B: 1, X: 2, SELECT: 8, START: 9, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 };
 const REPEAT_DELAY = 0.38, REPEAT_RATE = 0.11;
+// The look page's preview: radians turned per canvas pixel dragged, and per
+// second with the right stick pushed all the way.
+const DRAG_START = 4, DRAG_TURN = 0.025, STICK_TURN = 3;
 
 export class Menu {
   // hooks: play(world, char), cancelJoin(), resume(), saveGame() -> Promise<bool>,
@@ -135,6 +138,42 @@ export class Menu {
     this.userLists = {};   // admin: { pending: [...], registered: [...] }
     this.listKind = 'pending';
     this.listPage = 0;
+    this.lookYaw = 0;      // the look page's preview: turned by hand, not on its own
+    this.drag = null;      // a pointer turning it: { id, x, y, moved }
+    this.skipClick = false;
+    canvas.addEventListener('pointerdown', (e) => {
+      // The look page: a drag (left mouse button or a finger) turns the
+      // preview. It only counts as a drag once it has moved a little, so a
+      // plain tap or click still picks the row under it.
+      this.drag = null;
+      this.skipClick = false;
+      if (this.active && this.page === 'look' && !document.pointerLockElement && (e.pointerType !== 'mouse' || e.button === 0)) {
+        this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+      }
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      const d = this.drag;
+      if (!d || d.id !== e.pointerId || this.page !== 'look') return;
+      const r = canvas.getBoundingClientRect();
+      const dx = (e.clientX - d.x) / r.width * W, dy = (e.clientY - d.y) / r.height * H;
+      if (!d.moved) {
+        if (Math.hypot(dx, dy) < DRAG_START) return;
+        d.moved = true;
+        try { canvas.setPointerCapture(e.pointerId); } catch {}
+      }
+      this.lookYaw += dx * DRAG_TURN;
+      d.x = e.clientX; d.y = e.clientY;
+    });
+    const endDrag = (e) => {
+      const d = this.drag;
+      if (!d || d.id !== e.pointerId) return;
+      // A drag that turned the preview isn't a click on whatever row it
+      // ended over.
+      if (d.moved) this.skipClick = true;
+      this.drag = null;
+    };
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
     window.addEventListener('keydown', (e) => this.onKey(e), true);
     document.addEventListener('paste', (e) => {
       if (!this.active || !this.typing) return;
@@ -142,7 +181,7 @@ export class Menu {
       for (const ch of e.clipboardData?.getData('text') ?? '') this.typeChar(ch);
     });
     canvas.addEventListener('mousemove', (e) => {
-      if (!this.active || document.pointerLockElement) return;
+      if (!this.active || document.pointerLockElement || this.drag?.moved) return;
       const [x, y] = this.framePoint(e);
       if (this.kb.contains(x, y)) { this.kb.hover(x, y); return; }
       const i = this.itemAt(e);
@@ -150,6 +189,7 @@ export class Menu {
     });
     canvas.addEventListener('click', (e) => {
       if (!this.active || document.pointerLockElement) return;
+      if (this.skipClick) { this.skipClick = false; return; }
       // The keyboard first: a key, or (anywhere else) closing it.
       const [x, y] = this.framePoint(e);
       if (this.kb.click(x, y)) return;
@@ -706,6 +746,7 @@ export class Menu {
       // Next: what they look like (a fresh look each time a name is picked).
       if (this.newName !== v || !this.look) this.look = defaultAppearance();
       this.newName = v;
+      this.lookYaw = 0;   // facing the camera again
       this.open('look');
     } else if (this.page === 'winvite') {
       if (!auth.USERNAME.test(v.toLowerCase())) return this.say('TYPE THEIR USERNAME (3-16 LETTERS, DIGITS, - OR _)');
@@ -846,6 +887,11 @@ export class Menu {
     const prev = this.padHeld;
     const pressed = (i) => now.has(i) && !prev.has(i);
     this.padHeld = now;
+    // The right stick turns the look page's preview.
+    if (this.page === 'look') {
+      const rx = this.pad()?.axes[2] ?? 0;
+      if (Math.abs(rx) > 0.2) this.lookYaw += Math.sign(rx) * (Math.abs(rx) - 0.2) / 0.8 * STICK_TURN * dt;
+    }
     this.kb.update(dt);
     const kb = this.kb.open;
     if (kb) this.kb.pad(pressed, (i) => now.has(i), dt);
@@ -1037,7 +1083,10 @@ export class Menu {
       }
     }
     this.items.forEach((it, i) => this.drawItem(renderer, it, i === this.focus));
-    if (this.page === 'look') text(renderer, 'STARTS WITH A SHORTSWORD', 92, 213, 1, C.dim, { align: 'center' });
+    if (this.page === 'look') {
+      text(renderer, 'STARTS WITH A SHORTSWORD', 92, 213, 1, C.dim, { align: 'center' });
+      text(renderer, 'DRAG OR R-STICK: TURN', 252, 213, 1, C.dim, { align: 'center' });
+    }
     const kb = this.kb.open;
     // The keyboard covers the bottom: the note goes just above it.
     if (kb) this.kb.draw(renderer, { pad: !!this.pad() });

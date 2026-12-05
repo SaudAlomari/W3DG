@@ -2042,13 +2042,11 @@ function titleFrame(dt) {
 // screen (the options are on the left). Rebuilt whenever an option changes.
 const PREVIEW = { x: 0, z: 0 };
 let preview = null;      // { appearance, character }
-let previewTurn = 0;
 function previewFrame(dt) {
   if (!preview || !sameAppearance(preview.appearance, menu.look)) {
     const a = cleanAppearance(menu.look);
     preview = { appearance: a, character: dress(a, START_GEAR.find((id) => ARMS[id].kind === 'a')) }; // as they'll start: in the padded jacket
   }
-  previewTurn += dt * 0.4;
   PREVIEW.x = scene.home.x + 3.6; PREVIEW.z = scene.home.z - 1.2;
   const c = preview.character, s = c.scale;
   const gy = groundY(PREVIEW.x, PREVIEW.z);
@@ -2062,7 +2060,7 @@ function previewFrame(dt) {
   for (const obj of scene.objects) renderer.drawMesh(obj, worldModel);
   renderer.drawMesh(blobShadow(), translationXZ(PREVIEW.x, PREVIEW.z));
   c.pose({ walk: 0, run: 0, phase: 0, time, headYaw: Math.sin(time * 0.7) * 0.25, headPitch: 0, seed: preview.appearance.seed, attack: -1 });
-  c.draw(renderer, PREVIEW.x, PREVIEW.z, Math.sin(previewTurn) * 2.1, gy);
+  c.draw(renderer, PREVIEW.x, PREVIEW.z, menu.lookYaw, gy);
   sky.drawRain(renderer, eye, dt);
   menu.draw(renderer);
   finish(dt);
