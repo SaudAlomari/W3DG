@@ -21,6 +21,8 @@
 //            flame cuts out until it has refilled to OUT_UNTIL.
 // Stamina and mana start refilling a moment (DELAY) after you last used them.
 
+import { sfx } from './sound.js';
+
 export const POOLS = ['health', 'stamina', 'mana'];
 const REGEN = { health: 1.5, stamina: 24, mana: 9 };    // points per second
 const DELAY = { health: 8, stamina: 0.8, mana: 1.2 };    // seconds idle before regen starts
@@ -111,7 +113,7 @@ export function strike(target, hit) {
   if (!target.alive || !canHurt(hit.by, target)) return 0;
   // Another player, in a world we run (see RemoteBody in main.js): their
   // own browser works out the block and the damage.
-  if (target.remote) return target.remote(hit);
+  if (target.remote) { sfx.hit(target, hit); return target.remote(hit); }
   const s = target.stats;
   let amount = hit.amount, blocked = false, broke = false;
   if (target.blocking) {
@@ -141,6 +143,7 @@ export function strike(target, hit) {
   s.health = Math.max(0, s.health - amount);
   s.idle.health = 0;
   target.onHit({ ...hit, amount, blocked, broke });
+  sfx.hit(target, { ...hit, amount, blocked });
   return amount;
 }
 

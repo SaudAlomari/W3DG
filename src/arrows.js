@@ -18,6 +18,7 @@ import { transformPoint } from './character.js';
 import { strike, canHurt } from './combat.js';
 import { groundY } from './terrain.js';
 import { nearestOnBox } from './collide.js';
+import { sfx } from './sound.js';
 
 export const GRAVITY = 9.8;
 const STEP = 0.08;          // metres between collision checks along the path
@@ -84,12 +85,14 @@ export class Arrows {
   // `owner`, doing `damage` to whoever it hits.
   fire(pos, vel, owner = null, damage = 0) {
     this.flying.push({ p: pos.slice(), v: vel.slice(), age: 0, owner, damage });
+    sfx.at('twang', pos[0], pos[1], pos[2]);
   }
 
   // An arrow someone else's browser loosed (main.js), just to see it fly:
   // it hits nobody, only sticks where it lands.
   show(pos, vel) {
     this.flying.push({ p: pos.slice(), v: vel.slice(), age: 0, owner: null, damage: 0, ghost: true });
+    sfx.at('twang', pos[0], pos[1], pos[2]);
   }
 
   // Forget arrows stuck in this character (it's gone).
@@ -135,6 +138,7 @@ export class Arrows {
     const u = [a.v[0] / len, a.v[1] / len, a.v[2] / len];
     const nock = [q[0] - u[0] * (ARROW_LEN - BURY), q[1] - u[1] * (ARROW_LEN - BURY), q[2] - u[2] * (ARROW_LEN - BURY)];
     const matrix = arrowMatrix(nock, u);
+    if (!hit.body) sfx.at('thunk', q[0], q[1], q[2]);
     if (hit.body) {
       const npc = hit.body;
       const h = Math.hypot(u[0], u[2]) || 1;
