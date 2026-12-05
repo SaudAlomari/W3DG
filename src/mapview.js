@@ -9,6 +9,12 @@
 // Zoomed in, drag with the left mouse button or one finger, or push the
 // right stick, to move the view round. The input arrives through
 // gamemenu.js; this file only keeps the view and draws it.
+//
+// Waypoint: right click, a long press (a finger held still), or A on a
+// gamepad (the left stick moves a cursor) puts it down there; the same on
+// the waypoint takes it away. It's shown as a yellow flag here, and on the
+// compass (compass.js). main.js keeps it in your save, and takes it away
+// when you get there.
 
 import { text, rgb } from './font.js';
 
@@ -24,12 +30,15 @@ const BIOME = [[96, 122, 64], [52, 82, 46], [118, 112, 88], [82, 88, 58]];
 const WATER = [44, 72, 92];
 const PARCH = [rgb(58, 50, 38), rgb(62, 53, 40), rgb(56, 48, 37), rgb(60, 52, 39)];
 const KCELL = 32;                 // metres per explored square (knowledge.js CELL)
-const MARK = {
+export const WAYPOINT_COLOR = rgb(255, 214, 40);
+const PICK = 6;                   // pixels: this close to the waypoint takes it away
+export const MARK = {
   city: { color: rgb(240, 214, 140), size: 2, label: true },
   village: { color: rgb(226, 190, 120), size: 1, label: true },
   ruin: { color: rgb(170, 160, 150), size: 1 },
   dungeon: { color: rgb(200, 60, 50), size: 1 },
   stones: { color: rgb(200, 200, 210), size: 1 },
+  ancient: { color: rgb(196, 120, 255), size: 2, label: true },   // the three ancient ruins (ancients.js)
 };
 
 // One painting of the whole map, `res` pixels across, done a few rows at a
@@ -113,6 +122,57 @@ export class MapView {
     this.zoom = 1;
     this.cx = 0;      // the world point in the middle of the map box
     this.cz = 0;
+    this.waypoint = null; // { x, z } in the world, or null
+    this.cursor = null;   // the gamepad's cursor, { x, z } in the world (null till the stick moves it)
+    this.press = null;    // a finger being held for a long press: { x, y, k (0..1) } canvas point
+  }
+
+  toWorld(x, y) {
+    const s = this.scale;
+    return { x: this.cx + (x - X0 - SIZE / 2) / s, z: this.cz + (y - Y0 - SIZE / 2) / s };
+  }
+  toScreen(x, z) {
+    const s = this.scale;
+    return [X0 + SIZE / 2 + (x - this.cx) * s, Y0 + SIZE / 2 + (z - this.cz) * s];
+  }
+
+  // Right click / long press / A at canvas point (x, y): a waypoint there,
+  // or (on the waypoint) none. Returns 'set', 'removed' or null (off the map).
+  pickAt(x, y) {
+    if (!this.world || !this.inside(x, y)) return null;
+    if (this.waypoint) {
+      const [wx, wy] = this.toScreen(this.waypoint.x, this.waypoint.z);
+      if (Math.hypot(wx - x, wy - y) <= PICK || (x >= wx - 2 && x <= wx + 8 && y >= wy - 11 && y <= wy + 1)) { this.waypoint = null; this.said('WAYPOINT REMOVED'); return 'removed'; }
+    }
+    const half = this.world.map.half - 1, w = this.toWorld(x, y);
+    this.waypoint = { x: Math.max(-half, Math.min(half, w.x)), z: Math.max(-half, Math.min(half, w.z)) };
+    this.said('WAYPOINT SET');
+    return 'set';
+  }
+
+  said(msg) { this.note = msg; this.noteTime = 1.6; }
+
+  // The gamepad's cursor: moved (dx, dy) screen pixels, starting from you.
+  // Pushed against the edge of the map, the view follows it.
+  moveCursor(dx, dy, player) {
+    if (!this.world) return;
+    if (!this.cursor) this.cursor = { x: player.x, z: player.z };
+    let [sx, sy] = this.toScreen(this.cursor.x, this.cursor.z);
+    sx = Math.max(X0 - 40, Math.min(X0 + SIZE + 40, sx)); sy = Math.max(Y0 - 40, Math.min(Y0 + SIZE + 40, sy));
+    sx += dx; sy += dy;
+    const m = 6;
+    const px = sx < X0 + m ? sx - (X0 + m) : sx > X0 + SIZE - m ? sx - (X0 + SIZE - m) : 0;
+    const py = sy < Y0 + m ? sy - (Y0 + m) : sy > Y0 + SIZE - m ? sy - (Y0 + SIZE - m) : 0;
+    if (px || py) this.pan(-px, -py);
+    sx = Math.max(X0 + 1, Math.min(X0 + SIZE - 2, sx)); sy = Math.max(Y0 + 1, Math.min(Y0 + SIZE - 2, sy));
+    this.cursor = this.toWorld(sx, sy);
+  }
+
+  // A: a waypoint under the cursor (or none, on it).
+  pickAtCursor(player) {
+    if (!this.cursor) this.moveCursor(0, 0, player);
+    const [sx, sy] = this.toScreen(this.cursor.x, this.cursor.z);
+    this.pickAt(Math.max(X0, Math.min(X0 + SIZE - 1, sx)), Math.max(Y0, Math.min(Y0 + SIZE - 1, sy)));
   }
 
   // World units per screen pixel and back.
@@ -167,9 +227,11 @@ export class MapView {
 
   // `known`: the player's Knowledge (knowledge.js): only what they've
   // explored and the places they know of are shown.
-  draw(renderer, world, player, dt, known = null) {
+  // `pad`: a gamepad is in use (the cursor shows).
+  draw(renderer, world, player, dt, known = null, pad = false) {
     if (this.world !== world) {
       this.world = world;
+      this.cursor = null;
       this.lo = new Painting(world, SIZE);
       this.hi = new Painting(world, SIZE * HI);
       this.zoom = 1; this.cx = this.cz = 0;
@@ -234,12 +296,41 @@ export class MapView {
       const name = h === 1 ? `${pl.name}?` : pl.name;
       text(renderer, name, sx, sy + 4 + grow, 1, h === 1 ? rgb(170, 160, 140) : pl.kind === 'city' ? rgb(255, 236, 180) : rgb(220, 204, 170), { align: 'center' });
     }
+    // The waypoint: a little yellow flag on a pole, its foot on the spot.
+    if (this.waypoint) {
+      const [wx, wy] = toScreen(this.waypoint.x, this.waypoint.z);
+      const dark = rgb(30, 22, 16);
+      const flag = (ox, oy, pole, cloth) => {
+        for (let k = 0; k < 10; k++) put(wx + ox, wy - k + oy, pole);
+        [2, 4, 6, 4, 2].forEach((w, r) => { for (let j = 1; j <= w; j++) put(wx + j + ox, wy - 9 + r + oy, cloth); });
+      };
+      flag(1, 1, dark, dark);
+      flag(0, 0, rgb(236, 226, 206), WAYPOINT_COLOR);
+      put(wx - 1, wy, dark); put(wx + 1, wy, dark);
+    }
     // You: a small triangle pointing the way you face, blinking.
     const [px, py] = toScreen(player.x, player.z);
     const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
     const on = Math.sin(this.time * 8) > -0.3;
     triangle(put, px + 0.5, py + 0.5, fx, fz, 6.2, 4.6, rgb(20, 14, 10));
     triangle(put, px + 0.5, py + 0.5, fx, fz, 4.5, 3.2, on ? rgb(255, 60, 40) : rgb(255, 255, 255));
+
+    // The gamepad's cursor: a small cross.
+    if (pad) {
+      if (!this.cursor) this.cursor = { x: player.x, z: player.z };
+      const [ux, uy] = toScreen(this.cursor.x, this.cursor.z);
+      const on = rgb(255, 255, 255), dark = rgb(20, 14, 10);
+      for (let k = 2; k <= 5; k++) for (const [a, b] of [[k, 0], [-k, 0], [0, k], [0, -k]]) { put(ux + a + 1, uy + b + 1, dark); put(ux + a, uy + b, on); }
+    }
+    // A finger held still: a ring closing round it till the waypoint goes down.
+    if (this.press) {
+      const n = Math.ceil(24 * this.press.k);
+      for (let a = 0; a < n; a++) {
+        const t = (a / 24) * Math.PI * 2 - Math.PI / 2;
+        put(Math.round(this.press.x + Math.cos(t) * 7), Math.round(this.press.y + Math.sin(t) * 7), WAYPOINT_COLOR);
+      }
+    }
+    if (this.note && (this.noteTime -= dt) > 0) text(renderer, this.note, X0 + SIZE / 2, Y0 + 4, 1, WAYPOINT_COLOR, { align: 'center' });
 
     const where = world.whereIs(player.x, player.z);
     const B = Y0 + SIZE + 4;

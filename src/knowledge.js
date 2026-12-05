@@ -26,6 +26,7 @@ export class Knowledge {
     this.n = Math.ceil((2 * map.half) / CELL);
     this.bits = new Uint8Array(Math.ceil((this.n * this.n) / 8));
     this.places = new Map();
+    this.tongues = new Set();    // the ancient ruins' writing you've learnt to read (0-2, see ancients.js)
     this.version = 0;            // bumps whenever something new is learnt (the map repaints)
     this.at = null;
     this.news = [];              // { text, time } newly learnt, for a line on screen
@@ -69,6 +70,10 @@ export class Knowledge {
 
   knows(id) { return this.places.get(id) ?? 0; }
 
+  // The old tongues (a book of one, used from the BAG).
+  knowsTongue(i) { return this.tongues.has(i); }
+  learnTongue(i) { this.tongues.add(i); this.version++; }
+
   // Learn of a place (HEARD or SEEN; never forgets what it's seen).
   learn(id, how = HEARD, quiet = false) {
     const had = this.places.get(id) ?? 0;
@@ -91,11 +96,24 @@ export class Knowledge {
     this.news.push({ text: `MAP OF ${m.regions[r].name}`, time: 4 });
   }
 
+  // The whole map (the admin's unlockMap()): every bit of land explored and
+  // every place seen. How many places were new.
+  unlockAll() {
+    this.bits.fill(0xff);
+    let n = 0;
+    for (const p of this.map.places) {
+      if (this.places.get(p.id) !== SEEN) n++;
+      this.places.set(p.id, SEEN);
+    }
+    this.version++;
+    return n;
+  }
+
   // For the save: { e: explored bits (base64), p: [[id, how], ...] }.
   save() {
     let s = '';
     for (let i = 0; i < this.bits.length; i += 0x2000) s += String.fromCharCode(...this.bits.subarray(i, i + 0x2000));
-    return { e: btoa(s), p: [...this.places] };
+    return { e: btoa(s), p: [...this.places], ...(this.tongues.size ? { t: [...this.tongues] } : {}) };
   }
 
   load(k) {
@@ -109,6 +127,7 @@ export class Knowledge {
         if (Array.isArray(e) && Number.isInteger(e[0]) && this.map.places[e[0]] && (e[1] === SEEN || e[1] === HEARD)) this.places.set(e[0], e[1]);
       }
     }
+    if (Array.isArray(k.t)) for (const i of k.t) if (i === 0 || i === 1 || i === 2) this.tongues.add(i);
     this.version++;
   }
 }

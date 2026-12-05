@@ -98,8 +98,25 @@ const diamond = (hw, ht, y) => [[-hw, y, 0], [0, y, ht], [hw, y, 0], [0, y, -ht]
 
 let cached = null;
 
-// The sword mesh (shared; it's the same sword whoever holds it).
-export function swordMesh() {
+// The sword mesh (shared; it's the same sword whoever holds it). `len`
+// stretches the blade alone: 1 is the arming sword, less a shortsword,
+// more a longsword.
+const byLen = new Map();
+export function swordMesh(len = 1) {
+  if (len !== 1) {
+    let m = byLen.get(len);
+    if (!m) {
+      m = new Mesh(swordMesh().texture);
+      const base = swordMesh();
+      m.positions = base.positions.slice();
+      m.uvs = base.uvs.slice();
+      m.indices = base.indices.slice();
+      for (let i = 1; i < m.positions.length; i += 3) if (m.positions[i] > 0.115) m.positions[i] = 0.115 + (m.positions[i] - 0.115) * len;
+      m.computeBounds();
+      byLen.set(len, m);
+    }
+    return m;
+  }
   if (cached) return cached;
   const m = new Mesh(swordTexture());
 

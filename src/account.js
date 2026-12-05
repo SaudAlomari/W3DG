@@ -96,3 +96,17 @@ export const adminUsers = (status) => call(`/admin/users?status=${status}`, { to
 
 // action: approve, reject, freeze, unfreeze, delete. Returns {...} or { error }.
 export const adminAction = (action, username) => call(`/admin/${action}`, { body: { username }, token: account.token });
+
+// Is `username` an admin? (Asked before obeying a command another player
+// sent from their command block; remembered for the session.)
+const roles = new Map();
+export async function isAdmin(username) {
+  if (!username) return false;
+  if (username === account.username) return account.role === 'admin';
+  if (!roles.has(username)) {
+    const r = await call(`/auth/role?u=${encodeURIComponent(username)}`, { token: account.token });
+    if (r.error) return false;
+    roles.set(username, r.role);
+  }
+  return roles.get(username) === 'admin';
+}

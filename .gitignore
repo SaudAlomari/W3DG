@@ -1,2 +1,6 @@
 server/.wrangler/
 node_modules/
+tvapp/android/build/
+tvapp/android/app/build/
+tvapp/android/.gradle/
+tvapp/android/test/report.log

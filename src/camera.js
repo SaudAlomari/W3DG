@@ -21,7 +21,7 @@ import { groundY } from './terrain.js';
 import { nearestOnBox } from './collide.js';
 
 // Is (x, z) under a ceiling ({ x0, z0, x1, z1 } or turned: { x, z, hx, hz, c, s })?
-function underCeiling(c, x, z) {
+export function underCeiling(c, x, z) {
   if (c.hx === undefined) return x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1;
   const dx = x - c.x, dz = z - c.z;
   return Math.abs(dx * c.c + dz * c.s) < c.hx && Math.abs(-dx * c.s + dz * c.c) < c.hz;
@@ -48,6 +48,7 @@ export class ViewCamera {
     this.reach = 1;     // unobstructed fraction of the backward leg (smoothed)
     this.distance = 0;  // current head-to-camera distance
     this.aiming = false;
+    this.ride = 0;      // 0..1: on a horse, the third-person camera sits further back and higher
   }
 
   // The view actually in use. Aiming the bow from the free view borrows the
@@ -79,6 +80,7 @@ export class ViewCamera {
     this.tight = this.blend === 0 ? tightTarget : approach(this.tight, tightTarget, 6, dt);
     if (Math.abs(this.tight - tightTarget) < 0.002) this.tight = tightTarget;
 
+    this.ride = approach(this.ride, player.mount ? 1 : 0, 3, dt);
     const head = player.eye(this.blend);
     const f = player.forward();
     if (this.blend === 0) {
@@ -91,9 +93,9 @@ export class ViewCamera {
     // separately means that with your back to a wall the camera still sits
     // beside your head instead of filling the screen with the back of it.
     const t = smooth(this.tight);
-    const BACK = FREE.back + (SHOULDER.back - FREE.back) * t;
+    const BACK = FREE.back + (SHOULDER.back - FREE.back) * t + (1.5 - 0.6 * t) * this.ride;
     const SIDE = FREE.side + (SHOULDER.side - FREE.side) * t;
-    const UP = FREE.up + (SHOULDER.up - FREE.up) * t;
+    const UP = FREE.up + (SHOULDER.up - FREE.up) * t + 0.35 * this.ride;
     const sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
     const side = [cy * SIDE, UP, -sy * SIDE];
     const back = [-f[0] * BACK, -f[1] * BACK, -f[2] * BACK];

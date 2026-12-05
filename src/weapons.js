@@ -95,7 +95,28 @@ export const WEAPONS = [
     stamina: 6,
     hint: 'left click / F punch · hold right click to block',
   },
+  {
+    // The sword every new character starts with: short, light, weak.
+    id: 'shortsword', name: 'shortsword', type: 'melee', hand: 'R', mesh: () => swordMesh(0.62), pose: 'sword',
+    swingTime: 0.5, hitAt: 0.45, reach: 1.6, arc: 1.0,
+    damage: 14,
+    stamina: 10,
+    hint: 'left click / F swing · hold right click to block',
+  },
+  {
+    // A smith's best blade (cities only): long reach, heavy blows, slow.
+    id: 'longsword', name: 'longsword', type: 'melee', hand: 'R', mesh: () => swordMesh(1.3), pose: 'sword',
+    swingTime: 0.72, hitAt: 0.47, reach: 2.25, arc: 1.15,
+    damage: 36,
+    stamina: 18,
+    hint: 'left click / F swing · hold right click to block',
+  },
 ];
+
+// What NPCs (townsfolk, outlaws) pick from when they're handed a weapon.
+export const NPC_WEAPONS = ['sword', 'bow', 'flameGlove', 'fists'].map((id) => WEAPONS.find((w) => w.id === id));
+
+export const weaponById = (id) => WEAPONS.find((w) => w.id === id) ?? null;
 
 const approach = (v, target, rate, dt) => v + (target - v) * Math.min(1, rate * dt);
 
@@ -286,6 +307,11 @@ export const MONSTER_WEAPONS = [
   { id: 'fangs', name: 'fangs', type: 'melee', hand: 'R', mesh: null, pose: 'none', swingTime: 0.9, hitAt: 0.55, reach: 2.1, arc: 0.9, damage: 16, stamina: 5, hint: '' },
   { id: 'claws', name: 'claws', type: 'melee', hand: 'R', mesh: null, pose: 'fists', swingTime: 0.55, hitAt: 0.45, reach: 1.5, arc: 0.9, damage: 13, stamina: 5, hint: '' },
   { id: 'voidfire', name: 'void fire', type: 'rapid', hand: 'R', mesh: null, pose: 'none', holdAfter: 0.3, aimSpeed: 0.6, zoom: 0, beam: 'flame', range: 7, damage: 9, mana: 14, hint: '' },
+  // The ancient lords' (ancients.js): a giant's blade, a giant spider's
+  // fangs, and fire from the hands.
+  { id: 'greatblade', name: 'great blade', type: 'melee', hand: 'R', mesh: () => swordMesh(1.5), pose: 'sword', swingTime: 1.05, hitAt: 0.5, reach: 3.4, arc: 1.2, damage: 30, stamina: 8, hint: '' },
+  { id: 'webfangs', name: 'great fangs', type: 'melee', hand: 'R', mesh: null, pose: 'none', swingTime: 1.0, hitAt: 0.55, reach: 3.6, arc: 1.0, damage: 27, stamina: 6, hint: '' },
+  { id: 'ashfire', name: 'ash fire', type: 'rapid', hand: 'R', mesh: null, pose: 'glove', holdAfter: 0.3, aimSpeed: 0.6, zoom: 0, beam: 'flame', range: 11, damage: 11, mana: 9, hint: '' },
 ];
 
 export const TYPES = { melee: Melee, single: SingleShot, rapid: RapidShot };

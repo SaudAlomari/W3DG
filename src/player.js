@@ -9,13 +9,30 @@
 //   Left click    use the weapon (F does the same). What that means depends
 //                 on the weapon's type: see weapons.js.
 //   Right click   hold to block. While aiming (or firing), cancels that.
-//   Q / wheel     switch weapon (sword, bow, flame glove, bare hands)
+//   Q / wheel     switch weapon: through the ones you own, and bare hands
+//                 (main.js onSwitch, gear.js)
 //   Gamepad       see gamepad.js (sticks, RT/LT for the mouse buttons)
 //   Touch         see touch.js (on-screen stick and buttons, phones/tablets)
 //
 // The player has health, stamina and mana (see combat.js). Getting hit
 // flashes the screen and staggers you; at 0 health you fall, and after
 // RESPAWN seconds you get up again back at the spawn point.
+//
+// Sleeping (main.js decides where and when): you lie down on a bed or in
+// your tent and stay there until you wake (at sunrise, or by getting up).
+// A blow wakes you. Asleep in a tent, nothing can find you (`hidden`).
+//
+// Riding your horse (main.js mounts you: `mount` is the Horse): the same
+// controls steer it. In the free view it turns towards the way you push;
+// in first person, the shoulder view, or aiming a bow or glove, it faces
+// where you look and strafes (see ride). At a trot, or a gallop with run,
+// which costs the horse and not you. Only the bow and glove can be used up
+// there (no melee). You sit
+// up on its back (`seat`), going up and down with its stride.
+//
+// Ghost mode (the admin's ghost() command): nothing stops you and the NPCs
+// can't see you. You fly: forward is wherever the camera looks, up or down
+// included (Space / C also go straight up and down).
 
 import { groundY } from './terrain.js';
 import { resolveCircle } from './collide.js';
@@ -44,6 +61,17 @@ const BLOCK_SPEED = 0.6;    // walking speed while blocking
 const FP_BACK = 0.02, FP_BACK_DOWN = 0.16;
 const NO_HEAD = new Set(['head']);
 const RESPAWN = 5;          // seconds from death to getting up again
+// Riding: metres per second at a trot and a gallop, backing up; how fast
+// it turns (radians per second); how wide it is to bump into things.
+const TROT = 4.6, GALLOP = 11, RIDE_TURN = 2.6, HORSE_RADIUS = 0.55;
+// Strafing on horseback (views 1 and 2, or aiming): how fast it swings
+// round to face where you look, and its pace sideways and backwards as a
+// share of its pace ahead.
+const STRAFE_TURN = 5, STRAFE_SIDE = 0.6, STRAFE_BACK = 0.35;
+const clampTurn = (t, max) => Math.sign(t) * Math.min(Math.abs(t), max);
+// Saddle height (horse.js: the top of the saddle), and how far below the
+// hips joint you sit (the seat of the pelvis).
+const SADDLE = 1.49, SEAT = 0.15, HIPS = 0.92;
 
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const approach = (v, target, rate, dt) => v + (target - v) * Math.min(1, rate * dt);
@@ -77,6 +105,12 @@ export class Player {
     this.push = [0, 0];     // knockback, metres per second
     this.dead = 0;          // seconds since dying (0 while alive)
     this.fall = 0;          // 0..1 toppling over
+    this.sleep = null;      // asleep: { x, z, a, lift, tent, out: { x, z } } (see liedown)
+    this.lie = 0;           // 0..1 lying down to sleep
+    this.ghost = false;     // ghost mode: fly through anything, unseen
+    this.alt = 0;           // metres above the ground (flying as a ghost)
+    this.mount = null;      // the Horse you're riding (main.js mounts and dismounts you)
+    this.seat = 0;          // metres your feet are lifted, riding
     this.equip(WEAPONS[0]);
     this.heading = this.yaw + Math.PI;
     this.walk = 0;          // idle/walk blend
@@ -149,7 +183,9 @@ export class Player {
   // weapon's controller. `quiet` lets go without firing (e.g. the window
   // lost focus). Right click cancels any aim, then blocks while held.
   primaryDown() {
-    if (!this.alive) return;
+    if (!this.alive || this.sleep) return;
+    // No swinging a sword or fists from the saddle: only the bow and glove.
+    if (this.mount && this.weapon.type === 'melee') { this.onNote?.('NO MELEE ON HORSEBACK: BOW OR GLOVE ONLY'); return; }
     this.primary = true;
     this.control.down(this);
   }
@@ -160,12 +196,14 @@ export class Player {
   }
 
   secondaryDown() {
-    if (!this.alive) return;
+    if (!this.alive || this.sleep) return;
     this.secondary = true;
     this.control.cancel(this);
   }
 
   switchWeapon(step) {
+    // Your own arms (main.js: what you own, from your bag).
+    if (this.onSwitch) { this.onSwitch(step); return; }
     const i = (WEAPONS.indexOf(this.weapon) + step + WEAPONS.length) % WEAPONS.length;
     this.equip(WEAPONS[i]);
   }
@@ -188,8 +226,31 @@ export class Player {
 
   get alive() { return this.stats.alive; }
 
+  // Lie down to sleep at `spot`: { x, z, a (way the body lies), lift (bed
+  // height), tent, out (where to stand when you get up) }.
+  liedown(spot) {
+    this.primaryUp(true);
+    this.secondary = false;
+    this.equip(this.weapon);
+    this.sleep = { ...spot };
+    this.x = spot.x; this.z = spot.z;
+    this.heading = spot.a;
+  }
+
+  // Get up (woken, or by choice): step out beside the bed / tent.
+  wake() {
+    if (!this.sleep) return;
+    const out = this.sleep.out;
+    this.sleep = null;
+    if (out) { this.x = out.x; this.z = out.z; }
+  }
+
+  // Unseen: a ghost, or asleep in a tent.
+  get hidden() { return this.ghost || (!!this.sleep?.tent && this.lie > 0.5); }
+
   // A blow landed (see combat.js strike): flash, stagger, get knocked back.
   onHit(hit) {
+    if (this.sleep) this.wake();
     const k = hit.blocked ? 0.3 : 1;
     this.hurt = Math.max(this.hurt, hit.amount > 0 ? 0.35 + Math.min(0.5, hit.amount / 40) : 0.15);
     this.flinch = Math.max(this.flinch, (hit.kind === 'flame' ? 0.5 : 0.9) * k);
@@ -244,6 +305,13 @@ export class Player {
     this.hurt = Math.max(0, this.hurt - dt * 1.6);
     this.control.update(dt, this);
     this.blockAmt = approach(this.blockAmt, this.blocking ? 1 : 0, 14, dt);
+    // Asleep: lie still where you lay down.
+    this.lie = approach(this.lie, this.sleep ? 1 : 0, this.sleep ? 2 : 4, dt);
+    if (this.sleep) {
+      this.x = this.sleep.x; this.z = this.sleep.z; this.heading = this.sleep.a;
+      this.walk = approach(this.walk, 0, 7, dt);
+      return;
+    }
     if (this.dead) {
       this.dead += dt;
       this.fall = Math.min(1, this.fall + dt * 1.6);
@@ -264,7 +332,8 @@ export class Player {
     const slowed = this.aiming ? this.control.speed : this.blocking ? BLOCK_SPEED : 1;
     const pad = this.alive ? this.padMove ?? this.touchMove : null;
     const padRun = this.padMove ? this.padRun : this.touchRun;
-    const running = (k.has('ShiftLeft') || k.has('ShiftRight') || (pad && padRun)) && slowed === 1 && this.stats.can('stamina');
+    const runKey = k.has('ShiftLeft') || k.has('ShiftRight') || (pad && padRun);
+    const running = runKey && slowed === 1 && this.stats.can('stamina') && !this.mount;
     if (k.has('ArrowLeft')) this.yaw += TURN * dt;
     if (k.has('ArrowRight')) this.yaw -= TURN * dt;
 
@@ -278,7 +347,25 @@ export class Player {
     if (!fwd && !side && pad) { fwd = pad.fwd; side = pad.side; }
 
     const moving = fwd !== 0 || side !== 0;
-    if (moving) {
+    this.seat = this.mount ? SADDLE + SEAT - HIPS * this.size + this.mount.bounce : 0;
+    if (this.mount) {
+      this.ride(dt, fwd, side, moving, runKey, slowed, colliders);
+    } else if (this.ghost) {
+      // Flying: along the camera's aim (up and down too), through anything.
+      let up = (k.has('Space') ? 1 : 0) - (k.has('KeyC') || k.has('ControlLeft') ? 1 : 0);
+      if (moving || up) {
+        const speed = (running ? RUN * 2.5 : WALK * 2.5) * dt;
+        const f = this.forward(), sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
+        const len = Math.max(1, Math.hypot(fwd, side));
+        const dx = (f[0] * fwd + cy * side) / len * speed, dz = (f[2] * fwd - sy * side) / len * speed;
+        const dy = (f[1] * fwd) / len * speed + up * speed * 0.7;
+        const y = groundY(this.x, this.z) + this.alt + dy;
+        this.x += dx; this.z += dz;
+        this.alt = Math.max(0, Math.min(400, y - groundY(this.x, this.z)));
+        if (this.view === 'free') this.turnBody(Math.atan2(dx, dz), dt);
+      }
+      this.bob = 0;
+    } else if (moving) {
       const len = Math.hypot(fwd, side);
       const speed = (running ? RUN : WALK) * slowed * dt * Math.min(1, len) / len;
       const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
@@ -297,6 +384,7 @@ export class Player {
       // Free third person: the body turns to face the way it's moving.
       if (this.view === 'free') this.turnBody(Math.atan2(dx, dz), dt);
     } else {
+      if (this.alt > 0) this.alt = Math.max(0, this.alt - dt * 12); // out of ghost mode: down you come
       // Ease the bob back to rest.
       this.bob += (Math.round(this.bob / Math.PI) * Math.PI - this.bob) * Math.min(1, dt * 8);
     }
@@ -305,15 +393,16 @@ export class Player {
     // free view swings the body round instead of popping. Free view: the body
     // keeps whatever way it faces, swings included (they go where you face,
     // not where the camera points).
-    if (this.dead) { /* lie where you fell */ }
+    if (this.dead || this.mount) { /* lie where you fell; in the saddle, face the way the horse does */ }
     else if (this.view === 'first') this.heading = wrap(this.yaw + Math.PI);
     else if (this.view === 'shoulder') this.turnBody(this.yaw + Math.PI, dt * 3);
 
     // Animation, driven by distance actually covered so feet don't slide
     // along walls.
     const moved = Math.hypot(this.x - ox, this.z - oz);
-    this.walk = approach(this.walk, moved > 0.3 * dt ? 1 : 0, 7, dt);
-    this.run = approach(this.run, running && moved > 0.3 * dt ? 1 : 0, 5, dt);
+    // (In the saddle your legs don't walk; `run` leans you into a gallop.)
+    this.walk = approach(this.walk, moved > 0.3 * dt && !this.ghost && !this.mount ? 1 : 0, 7, dt);
+    this.run = approach(this.run, this.mount ? (moved > 8 * dt ? 1 : 0) : running && moved > 0.3 * dt ? 1 : 0, 5, dt);
     const stride = STRIDE_WALK + (STRIDE_RUN - STRIDE_WALK) * this.run;
     this.phase += (moved / stride) * Math.PI;
     if (this.walk < 0.02) this.phase = approach(this.phase, Math.round(this.phase / Math.PI) * Math.PI, 4, dt);
@@ -321,6 +410,44 @@ export class Player {
     // Head follows the camera's aim, unless that's somewhere behind us.
     const aim = wrap(this.yaw + Math.PI - this.heading);
     this.headYaw = approach(this.headYaw, Math.abs(aim) < 1.9 ? Math.max(-0.9, Math.min(0.9, aim)) : 0, 6, dt);
+  }
+
+  // Steer the horse you're on. Free view (3): it turns towards the way you
+  // push the stick / keys (relative to the camera, like walking), and goes
+  // the way it faces, slower while it's still turning. First person (1),
+  // the shoulder view (2), or aiming a bow or glove in any view: it faces
+  // where the camera looks and strafes, like walking does (sideways and
+  // back slower than ahead).
+  ride(dt, fwd, side, moving, galloping, slowed, colliders) {
+    this.bob = 0;
+    if (!this.alive) return;
+    const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
+    const len = Math.hypot(fwd, side);
+    const strafe = this.view !== 'free' || (this.aiming && this.weapon.type !== 'melee');
+    if (strafe) this.heading = wrap(this.heading + clampTurn(wrap(this.yaw + Math.PI - this.heading), STRAFE_TURN * dt));
+    if (!moving) return;
+    const dx = -sy * fwd + cy * side, dz = -cy * fwd - sy * side;
+    let speed, dir;
+    if (strafe) {
+      // Ahead: full pace; sideways a bit over half; straight back a walk.
+      const ahead = fwd / len;
+      const k = ahead >= 0 ? STRAFE_SIDE + (1 - STRAFE_SIDE) * ahead : STRAFE_SIDE + (STRAFE_BACK - STRAFE_SIDE) * -ahead;
+      speed = (galloping ? GALLOP : TROT) * slowed * Math.min(1, len) * k;
+      dir = Math.atan2(dx, dz);
+    } else {
+      const want = Math.atan2(dx, dz);
+      const turn = wrap(want - this.heading);
+      this.heading = wrap(this.heading + clampTurn(turn, RIDE_TURN * dt));
+      speed = (galloping ? GALLOP : TROT) * slowed * Math.min(1, len) * Math.max(0.15, Math.cos(turn));
+      dir = this.heading;
+    }
+    const mx = Math.sin(dir) * speed * dt, mz = Math.cos(dir) * speed * dt;
+    const steps = Math.ceil(Math.hypot(mx, mz) / (HORSE_RADIUS * 0.5));
+    for (let i = 0; i < steps; i++) {
+      this.x += mx / steps;
+      this.z += mz / steps;
+      resolveCircle(this, HORSE_RADIUS, colliders);
+    }
   }
 
   turnBody(target, dt) {
@@ -332,13 +459,13 @@ export class Player {
   // behind the eye (see FP_BACK); `hideHead` leaves the head out when the
   // camera is inside it.
   draw(renderer, firstPerson = 0, hideHead = false, eye = null) {
-    renderer.drawMesh(blobShadow(), translationXZ(this.x, this.z));
+    if (this.alt < 0.3 && this.lie < 0.5 && !this.mount) renderer.drawMesh(blobShadow(), translationXZ(this.x, this.z));
     this.character.pose({
       walk: this.walk, run: this.run, phase: this.phase, time: this.time,
       headYaw: this.headYaw, headPitch: -this.pitch * 0.45, seed: this.look.seed,
       attack: this.attack, weapon: this.weapon.pose, block: this.blockAmt,
       aim: this.aimAmt, draw: this.drawAmt, fire: this.control.heat, aimPitch: this.pitch,
-      side: this.control.side, flinch: this.flinch * 0.7, fall: this.fall,
+      side: this.control.side, flinch: this.flinch * 0.7, fall: Math.max(this.fall, this.lie), ride: this.mount ? 1 : 0,
     });
     // First person: swing the bow arm a little further left, so the bow
     // sits beside the reticle instead of over it.
@@ -356,26 +483,31 @@ export class Player {
     const lean = 0.5 * (0.06 + 0.16 * this.run) * this.walk;
     const back = firstPerson * (FP_BACK + FP_BACK_DOWN * down * down * down + lean);
     const bx = this.x - Math.sin(this.heading) * back, bz = this.z - Math.cos(this.heading) * back;
-    this.character.draw(renderer, bx, bz, this.heading, groundY(this.x, this.z), hideHead ? NO_HEAD : null);
+    this.character.draw(renderer, bx, bz, this.heading, this.footY, hideHead ? NO_HEAD : null);
     if (this.weapon.strung) this.nock = drawBowString(renderer, this.character, this.control, eye ?? this.eye());
     this.muzzle = this.weapon.beam ? transformPoint(this.character.joint.held.world, GLOVE_TIP) : null;
   }
 
   // Push the player out of anything it overlaps (see collide.js).
   resolve(colliders) {
-    resolveCircle(this, RADIUS, colliders);
+    if (!this.ghost) resolveCircle(this, RADIUS, colliders);
   }
 
   // Head position. `thirdBlend` (0..1) fades out the head bob, which only
   // makes sense when looking out of your own eyes.
   // Dead: the head goes down and back with the body as you topple (in
   // first person you end up on your back, looking up into the fog).
+  // Where your feet are: the ground, a bed under you, or the air (ghost).
+  // (Riding: up in the saddle.)
+  get footY() { return groundY(this.x, this.z) + this.alt + this.seat + this.lie * (this.sleep?.lift ?? 0); }
+
   eye(thirdBlend = 0) {
-    const e = this.fall * this.fall * (1 - thirdBlend);
+    const fall = Math.max(this.fall, this.lie);
+    const e = fall * fall * (1 - thirdBlend);
     const back = 0.75 * e;
     return [
       this.x - Math.sin(this.heading) * back,
-      groundY(this.x, this.z) + EYE_HEIGHT * this.size - (EYE_HEIGHT * this.size - 0.25) * e + Math.sin(this.bob) * 0.035 * (1 - thirdBlend),
+      this.footY + EYE_HEIGHT * this.size - (EYE_HEIGHT * this.size - 0.25) * e + Math.sin(this.bob) * 0.035 * (1 - thirdBlend),
       this.z - Math.cos(this.heading) * back,
     ];
   }

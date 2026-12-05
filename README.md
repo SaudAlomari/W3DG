@@ -81,6 +81,18 @@ in, drag with the left button or a finger, or push the right stick, to
 move round. You're the small triangle pointing the way you face. The world never stops for the game menu (even
 on your own): you stand still while it's open and can still be attacked.
 
+**Waypoint**: on the map, right click (or hold a finger still on it for
+half a second, or on a gamepad move the + cursor with the left stick and
+press A) to put a yellow flag down there. The same on the flag takes it
+away, and so does getting there. It's kept in your save. The space right
+of the map says how far it is and which way.
+
+**Compass**: top right, a small dial that turns with you (up is the way
+you're looking; N in red). The places you know of within 600 m are dots
+where they lie (dim: only heard of), with the name of the one most nearly
+ahead under it, and your waypoint is a yellow diamond (held on the rim when
+it's further off) with how far it is.
+
 Menus: arrows or WASD and Enter / Esc, the mouse, or the gamepad (D-pad or
 left stick, A pick, B back, X delete a letter, Start OK).
 
@@ -94,8 +106,14 @@ the host leaves, everyone else is dropped for a moment and goes straight
 back in, and one of them takes over running the world.
 
 Everyone sees everyone move, swing, aim and block. The NPCs see, chase and
-hit every player, guests included. A guest's own hits don't count yet
-(they can't hurt the NPCs), and players can't hurt each other. Every
+hit every player, guests included. A guest's blows, arrows and fire on
+the host's hostile NPCs are sent to the host's browser, which works them
+out, and what a guest kills is theirs. Everyone sees everyone's arrows
+fly and fire burn (players' and NPCs'), an NPC a guest talks to stops and
+faces them, and guests see NPC health bars. Dungeons and sky islands are
+shared too: the host runs the dead inside for whoever is in there, so
+players who go down together fight the same monsters, and once nobody is
+left inside it goes back as it was. Players can't hurt each other. Every
 player, host or guest, saves their own character into the world.
 
 **Pausing with others:** the world only stops when *every* player in it
@@ -170,7 +188,10 @@ smith, innkeeper, priest, guard, merchant, lord...), a home and a bed, a
 workplace, a good or bad heart, and what they wear. Through the day they
 follow a routine (`src/life.js`): up at dawn, to work, to the square or the
 tavern, home to bed; guards walk their rounds and some keep the night
-watch; rain sends folk indoors. Only the people near a player are walking
+watch; rain sends folk indoors. Asleep in bed they lie still: they don't
+turn to look at you, don't talk, and don't see anything (a hostile one
+won't spot you). Only a blow wakes them, and then they act on it the way
+their temper says (the weak run, fighters turn on you). Only the people near a player are walking
 about at any time (`src/society.js`), so a town costs nothing until you're
 in it. The temper rules still hold: children and most townsfolk are weak
 and run when hit, fighters (guards, smiths, hunters) are defensive.
@@ -186,6 +207,47 @@ other players), and with traders, smiths, innkeepers and priests, **TRADE**
 (buy and sell) and, at the inn, **A BED FOR THE NIGHT** (heals you, and you
 wake there after dying). E also reads a signpost.
 
+The choices are tall rows (easy to tap). About half of them show at once:
+the list scrolls as you move down it (W / S, arrows, D-pad or left stick),
+with the mouse wheel over it, or by swiping it with a finger. A bar on the
+right shows where you are in it.
+
+### Sleeping, tents and horses
+
+From **sunset (18:00) to sunrise (06:00)** you can sleep: E at any bed
+that nobody in town sleeps in (a dead person's bed is free; anyone else's
+just says whose it is), or in your tent. The screen goes dark and the night
+passes: you wake at sunrise, rested (health, stamina and mana full). With
+others in the world, **the night only passes once everyone in it is
+asleep** (it says how many are); until then you lie there, and E gets you
+up again. A blow wakes you. In a bed in town something hostile can still
+find you; in a tent, nothing can. The world's clock is then that much
+further on for good (it's kept with the world's changes). The MAP tab
+shows the time of day and whether you can sleep yet.
+
+A **tent** (traders, merchants and innkeepers sell them) is pitched from
+the BAG wherever you stand on open ground, outdoors. E at it: **SLEEP IN
+IT** or **PACK IT UP** (back into your bag). One tent up each; it stays
+where you left it, and everyone in the world sees it.
+
+A **horse** (stablehands, traders and merchants, 120 coins) follows you
+about: walking close behind, trotting or galloping to catch up, and
+turning up beside you if it gets left far behind. It won't come indoors,
+down a dungeon or up to a sky island: it waits outside and comes on when
+you come out. E at it: **RIDE**, **WAIT HERE** / **FOLLOW ME**. It's kept in your
+save, and the others in the world see it (your browser runs it and sends
+where it is with your pose).
+
+**Riding** (your own horse only): up in the saddle, the same controls
+steer it (WASD, the left stick, the touch stick). It turns towards the way
+you push and trots; run (Shift, L3, RUN) gallops, which costs the horse,
+not your stamina. In first person (view 1), the shoulder view (2), or
+while aiming a bow or the glove in any view, it faces where you look and
+strafes: sideways at a bit over half pace, backwards at a walk. It still won't go under a roof. E (A, the USE button)
+gets you down beside it; so does falling, going down a dungeon, or being
+carried off. From the saddle only the bow and the flame glove work: no sword or fists (blocking still does). Everyone sees you riding
+(your pose says so).
+
 ### Finding your way
 
 You start in a village picked at random, knowing nothing else. The map
@@ -199,7 +261,7 @@ other.
 ### Bag
 
 The BAG tab holds your coins (15 to start) and things: bread, stew and ale,
-healing draughts, mana tonics, holy water, torches, maps, and what you take
+healing draughts, mana tonics, holy water, torches, tents, maps, and what you take
 off the things you kill (pelts, silk, bone charms, rings, void shards...),
 which traders buy. Use things from there.
 
@@ -214,7 +276,8 @@ night, **ghouls** in the marsh. They come looking for you.
   different in each: a maze of stone rooms, torches here and there,
   pillared halls, tombs, the dead and spiders waiting, and in the hall
   furthest from the stairs, the dead lord and his hoard. A hoard can be
-  emptied once, for everyone.
+  emptied once, for everyone. Players who go down the same door are in
+  the same halls with the same dead.
 - **Cursed ruins**: the air goes red, it saps you while you stay, and at
   night skeletons rise there. Holy water (from a priest), used there from
   the bag, lifts the curse for good.
@@ -229,14 +292,72 @@ night, **ghouls** in the marsh. They come looking for you.
 
 Townsfolk's rumours (ANY NEWS?) are how you hear of all of it.
 
+### The ancient ruins and their lords
+
+How the game ends (`src/ancients.js`, built in `src/ancientbuild.js`).
+Every world has **three ancient ruins**, one of each kind, placed by the
+seed far out in the wilds: **the Obsidian Stair** (black glassy stone, a
+stepped pyramid and obelisks), **the Sun Court** (gold sandstone, a ring
+of columns and a great carved disc) and **the Root Gate** (mossy arches,
+roots, a giant stone head). Each has a carved stone and an altar in its
+own old letters.
+
+- **Reading**: READ THE INSCRIPTION shows letters nobody knows. Each
+  ruin's tongue is in one book (BOOK OF THE OBSIDIAN TONGUE...), sold by
+  the priest of one town (picked by the seed, 120 coins). Use it from the
+  BAG and you can read that tongue for good. Rumours tell where the ruins
+  are and which priest has which book.
+- **The recipe**: what the stone says: who sleeps there, and what to lay
+  on the altar to wake them, for example *4 BONE CHARMS, 3 SPIDER SILK
+  AND 3 HEALING DRAUGHTS*. Two things from monsters (only ones that world
+  has: wolf pelts, spider silk and bone from dungeons, ghoul teeth if
+  there's marsh, void shards if there are standing stones, rings if
+  outlaws camp in a ruin) and one a shop sells.
+- **Summoning**: with all of it in your bag, SUMMON THE ANCIENT LORD at
+  the altar. It's taken, the lord rises in the ring and a **wall of
+  light** stands up round it: whoever is inside, or walks in, can't get
+  out until the fight ends. The lords are **the Hollow King** (a giant
+  armoured skeleton with a great blade), **the Ash Prophet** (breathes
+  fire) and **the Mother of Webs** (a giant spider); each calls up its own
+  kind now and then. Its health shows along the bottom of the screen.
+- **Won**: everyone inside gets the lord's trophy and 150 coins. The kill
+  is kept for the whole world, for good (its altar goes cold).
+- **Lost**: nobody alive left inside (dying is a dream: you wake far
+  away) and after a few seconds the lord sinks back and the wall falls.
+  The offering is gone, unless your dream gives it back.
+
+Once all three are dead, something notices... (the Supreme Lord comes
+later).
+
 ### Saving the world
 
 The land, its towns and people all come from the seed, so a world's save
 only holds what players changed (`src/changes.js`): who's been killed and
-when, which curses were lifted, which hoards emptied. Whoever is running
+when, which curses were lifted, which hoards emptied, which ancient lords
+are dead, where everyone's
+tent stands, and how far the clock has been moved on by sleeping. Whoever is running
 the world keeps it, passes it to everyone who joins, and saves it to the
 server (`wchanges/<world id>` in R2, beside the world) every 30 s or so
 when something changed; guests send their changes to them.
+
+## Admin: the command block
+
+Admins get a **COMMAND BLOCK** in the pause menu: type a command and
+Enter (or RUN; on a gamepad, A on the box for the letter grid, which has
+the brackets). Commands, upper or lower case:
+
+- `help()`: lists the commands.
+- `addGold(n)`: gives you n coins (a negative n takes them).
+- `ghost(username)`: switches ghost mode on or off for that player (in
+  the world with you), or `ghost()` for yourself. A ghost goes through
+  anything, the NPCs and monsters can't see them, and they fly: forward
+  is wherever the camera looks, up and down included (Space goes straight
+  up, C straight down). For someone else, the command goes through
+  whoever runs the world, and their browser asks the server
+  (`GET /auth/role`) that the sender really is an admin before obeying.
+- `ancients()`: for testing the ancient lords: you can read all three
+  old tongues, every lord's offering goes in your bag, and the three ruins
+  go on your map.
 
 ## Controls (test scene)
 
@@ -259,7 +380,8 @@ Click the game screen to capture the mouse; press Esc to let it go.
 | P              | Pause menu (resume, invite, players, save, quit to worlds) |
 | Tab            | Game menu (character, bag, map); Q / E switch tabs |
 | M              | Game menu on the map tab                           |
-| E              | Talk, read a signpost, open, go in (whatever's in front of you) |
+| E              | Talk, read a signpost, open, go in (whatever's in front of you); on your horse, get down |
+| Right click (map) | Put down / take away the waypoint                 |
 
 The **Full screen** button under the game fills the screen with it, kept at
 4:3 with black bars. Esc or the ✕ in the corner leaves. On iPhone, where
@@ -283,7 +405,8 @@ page opens so the browser shows the pad to the game.
 | D-pad left/right | Previous / next weapon                         |
 | Start            | Game menu (LT / RT switch tabs, B closes)      |
 | Select (Back)    | Pause menu                                     |
-| A                | Talk, read, open, go in (what the prompt says); in a conversation, choose |
+| A                | Talk, read, open, go in (what the prompt says); in a conversation, choose; on the map, put down / take away the waypoint at the + |
+| Left stick (map) | Move the map's + cursor (the map follows it at the edges) |
 
 ## Weapons
 
@@ -297,6 +420,41 @@ Every weapon has a type, which decides how left click works:
 
 Weapons are listed in `src/weapons.js`; a new weapon of an existing type is
 one more entry there.
+
+## Arms and armour
+
+You own your weapons and armour now (`src/gear.js`). Every new character
+starts with a **shortsword** and a **padded jacket**; anything better is
+bought. Q / the wheel / the D-pad switch between the weapons you own (and
+bare hands). In the game menu's BAG, your arms and armour come first: pick
+one to take it in hand or put it on (again to put it away / take it off).
+
+| Thing | Sold by | Price | Notes |
+|-------|---------|-------|-------|
+| Shortsword | any smith | 12 | 14 damage, short reach |
+| Arming sword | any smith | 70 | 25 damage |
+| Longsword | city smiths | 170 | 36 damage, long reach, slow |
+| Hunting bow | city traders | 60 | |
+| Flame glove | city traders | 240 | |
+| Padded jacket | any smith | 15 | 12% less hurt |
+| Leather jerkin | smiths, city traders | 55 | 22% less hurt |
+| Mail hauberk | any smith | 140 | 35% less hurt |
+| Plate harness | city smiths | 320 | 50% less hurt |
+
+Prices go up with a greedy or wicked shopkeeper. Every town has a smith.
+
+**Wear.** Each blow a weapon lands, each arrow and each second of fire wears
+it a point; each hit you take wears your armour. The BAG shows how much is
+left (100% = as new). A thing worn down to 0% still works, at 10% of its
+strength, until a smith mends it (**MEND MY GEAR**, cheaper the less worn).
+Smiths and traders also buy arms and armour you aren't holding or wearing.
+Dying puts your gear back as it was when you last woke, wear and all.
+
+**Men and women.** The NEW CHARACTER page starts with BODY: MALE or FEMALE.
+Every armour has a man's and a woman's cut of the same thing: on a woman it
+is full length, down to the ankles, with full sleeves, and plain clothes are
+a long dress with long sleeves. Anyone can pick the COVERED hair (a linen
+coif). Characters from before this are male, with the starting kit.
 
 ## Combat
 
@@ -319,8 +477,13 @@ Blocking (hold right click) stops blows from the front (within about 70
 degrees): 85% of a melee hit, all of an arrow, 60% of fire. Each point
 stopped costs 0.9 stamina; without enough, the guard breaks for 1.2 s.
 
-At 0 health you fall, YOU DIED shows, and you get up at the spawn point
-5 s later. NPCs fall and lie there, sink away after 12 s, and a replacement
+At 0 health you fall, YOU DIED shows, and 5 s later you wake up as if it
+was all a dream: back where you last woke from a night's sleep, with exactly
+what you had then (coins, bag, weapon, horse, tent, inn). Anything used,
+sold, bought or found since is undone. Each wake at sunrise writes this
+respawn save; a character who never slept uses how they were when they
+first came in. What you learned (map, rumours), the world's clock, other
+players and the world's changes are not rewound. NPCs fall and lie there, sink away after 12 s, and a replacement
 of the same kind (with a new random weapon) walks in 20 s after the death.
 
 NPCs come in three kinds, told apart by their headband:
@@ -368,6 +531,9 @@ start a fight between NPCs.
 - `src/people.js`, `src/life.js`, `src/society.js`: the people of each town, their days, and bringing them to life round the players
 - `src/talk.js`, `src/items.js`, `src/knowledge.js`: talking and trading, the bag, what you know of the map
 - `src/secrets.js`, `src/monsters.js`, `src/beasts.js`, `src/pocket.js`, `src/wonders.js`: the world's dangers and secrets, monsters and their bodies, dungeons and sky islands, and the strange things out there
+- `src/ancients.js`, `src/ancientbuild.js`, `src/ancienttex.js`: the three ancient ruins, their books, recipes and lords, and the walled fights
 - `src/changes.js`: what players changed in the world (the world's save)
+- `src/horse.js`, `src/tent.js`: horses (their bodies, following you, being ridden, other players' horses) and tents
+- `src/compass.js`: the compass, top right
 - `src/worlds.js`: talking to the server about worlds and the characters in them
 - `src/main.js`: game loop, HUD and effect toggles, going into a world (hosting or joining)

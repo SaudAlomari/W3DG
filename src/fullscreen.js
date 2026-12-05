@@ -8,7 +8,8 @@
 // request fails) it falls back to "page fullscreen": the stage is pinned
 // over the whole window with CSS. That can't hide Safari's own bars, but
 // in landscape it gets close; adding the page to the home screen removes
-// them entirely. A small ✕ in the corner leaves either mode.
+// them entirely. A small ✕ in the corner leaves either mode. The TV app
+// starts in page fullscreen and stays there.
 
 const stage = document.getElementById('stage');
 const button = document.getElementById('fullscreen');
@@ -55,4 +56,11 @@ document.addEventListener('webkitfullscreenchange', sync);
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Escape' && stage.classList.contains('fs') && !document.pointerLockElement) pageFullscreen(false);
 });
+// Inside the W3DG TV app (tvapp/), the page is the whole screen already:
+// the game fills it straight away and there's nothing to leave.
+if (/W3DG-TV/.test(navigator.userAgent)) {
+  pageFullscreen(true);
+  exit.style.display = 'none';
+  button.style.display = 'none';
+}
 sync();

@@ -24,6 +24,7 @@
 
 import { Mesh, box, quadGrid } from './mesh.js';
 import { makeRng } from './names.js';
+import { ANCIENT_PIECES, layoutAncient } from './ancientbuild.js';
 
 // --- Putting things together in a building's own frame -----------------------
 
@@ -645,6 +646,7 @@ const PROP = {
     p.solid(-1.3, -0.45, 1.3, 0.45, 0.7);
   },
 };
+Object.assign(PROP, ANCIENT_PIECES);
 
 // Draw a piece into a chunk's meshes (`mesh(texName)` gives the mesh).
 export function drawPiece(mesh, piece) {
@@ -747,7 +749,15 @@ export function townNature(place, map) {
 // height (fields lie on it).
 export function layoutPlace(place, map, ground = () => place.h) {
   const rng = makeRng(place.seed);
-  if (place.kind === 'city' || place.kind === 'village') return layoutTown(place, map, rng, ground);
+  if (place.kind === 'city' || place.kind === 'village') {
+    // Every town has a smithy (arms, armour and mending). The odd village
+    // whose houses came out without one is laid out again with its first
+    // house a smithy; the rest stay just as they always were.
+    const t = layoutTown(place, map, rng, ground);
+    if (t.town.buildings.some((b) => b.kind === 'smithy')) return t;
+    return layoutTown(place, map, makeRng(place.seed), ground, true);
+  }
+  if (place.kind === 'ancient') return layoutAncient(place, makePiece, rng);
   const pieces = [], y = place.h;
   const turn = rng() * Math.PI * 2;
   if (place.kind === 'ruin') {
@@ -772,7 +782,7 @@ export function layoutPlace(place, map, ground = () => place.h) {
   return pieces;
 }
 
-function layoutTown(place, map, rng, ground) {
+function layoutTown(place, map, rng, ground, smithyFirst = false) {
   const city = place.kind === 'city';
   const nature = townNature(place, map);
   const { x: X, z: Z, r: R, h: Y } = place;
@@ -873,6 +883,7 @@ function layoutTown(place, map, rng, ground) {
       let s = plaza - 1 + rng() * 2;
       while (s < reach && houses < cap) {
         let kind = mix[Math.floor(rng() * mix.length)];
+        if (smithyFirst && !smithies) kind = 'smithy';
         if (kind === 'smithy' && smithies >= (city ? 2 : 1)) kind = 'cottage';
         if (kind === 'stable' && stables >= 2) kind = 'townhouse';
         const [W, D] = SIZES[kind](rng);

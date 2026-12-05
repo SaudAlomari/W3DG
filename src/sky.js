@@ -1,11 +1,12 @@
 // Time of day and weather: the sky, the light, the fog, rain and lightning.
 //
-// The day runs on the clock: one game day is DAY seconds (24 minutes, so a
-// game hour is a real minute), and the weather changes every SLOT seconds,
-// picked from the world's seed. So a world has the same sky for everyone
-// who works it out at the same moment. When playing together the host's
-// sky is sent to everyone else anyway (see main.js), so a guest's clock
-// being a little off doesn't matter.
+// The day runs on the world's own clock (`now`, in seconds): one game day is
+// DAY seconds (24 minutes, so a game hour is a real minute), and the weather
+// changes every SLOT seconds, picked from the world's seed. The clock only
+// runs while someone is in the world and it isn't paused: whoever runs the
+// world moves it on each frame and keeps it in the world's changes (see
+// changes.js and main.js), so time stands still while nobody plays. When
+// playing together the host's clock and sky are sent to everyone else.
 //
 // Weather is `rain` and `storm`, each 0..1, easing towards what the
 // schedule says (so rain sets in and clears up over half a minute or so):
@@ -54,7 +55,7 @@ export class Sky {
     this.rain = 0;
     this.storm = 0;
     this.forced = null;   // a weather picked with the [5] key, or null for the schedule
-    this.shift = 0;       // seconds added to the clock with the [6] key
+    this.now = 0;         // the world's clock in seconds (day = now / DAY); kept in the world's changes
     this.flashes = 0;     // lightning strikes so far (sent to guests so they flash too)
     this.flash = 0;       // brightness of the current flash, 0..1
     this.pending = [];    // [seconds from now, strength] flashes still to come
@@ -66,10 +67,15 @@ export class Sky {
     this.synced = false; // a guest has had the host's sky at least once
   }
 
-  setSeed(seed) { this.seed = seed >>> 0; this.fresh = true; }
+  // A new land: until the world's own clock is known (main.js sets it from
+  // the save), a time of day from the real clock (for the title screen).
+  setSeed(seed) { this.seed = seed >>> 0; this.fresh = true; this.now = Date.now() / 1000 + (this.seed % DAY); }
 
-  // The game clock in seconds (the seed shifts each world's day a bit).
-  clock(now = Date.now()) { return now / 1000 + this.shift + (this.seed % DAY); }
+  // Set the world's clock (from its save, or moved on: sleep, the [6] key).
+  setClock(t) { if (Number.isFinite(t)) { this.now = t; this.tod = ((t / DAY) % 1 + 1) % 1; } }
+
+  // The game clock in seconds.
+  clock() { return this.now; }
 
   // What the schedule says for the clock time `t`.
   scheduled(t) {
@@ -79,8 +85,10 @@ export class Sky {
 
   get weather() { return this.forced ?? this.scheduled(this.clock()); }
 
-  // Hosting or alone: move the sky along by the clock.
-  tick(dt) {
+  // Hosting or alone: move the clock on by dt (unless `run` is false: the
+  // world is paused) and the sky along with it.
+  tick(dt, run = true) {
+    if (run) this.now += dt;
     const t = this.clock();
     this.tod = (t / DAY) % 1;
     const w = this.weather;
@@ -101,6 +109,7 @@ export class Sky {
     this.tod = ((n(env.d) % 1) + 1) % 1;
     this.rain = Math.max(0, Math.min(1, n(env.r)));
     this.storm = Math.max(0, Math.min(1, n(env.s)));
+    if (Number.isFinite(env.w)) this.now = env.w;
     const f = n(env.f);
     if (this.synced && f > this.flashes) this.strike();
     this.flashes = f;
@@ -109,7 +118,7 @@ export class Sky {
 
   // The sky in a few numbers, for the host to send.
   env() {
-    return { d: Math.round(this.tod * 1e5) / 1e5, r: Math.round(this.rain * 1e3) / 1e3, s: Math.round(this.storm * 1e3) / 1e3, f: this.flashes };
+    return { d: Math.round(this.tod * 1e5) / 1e5, r: Math.round(this.rain * 1e3) / 1e3, s: Math.round(this.storm * 1e3) / 1e3, f: this.flashes, w: Math.round(this.now * 10) / 10 };
   }
 
   strike() {
@@ -137,6 +146,21 @@ export class Sky {
     const m = Math.floor(this.tod * 24 * 60);
     return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   }
+
+  // Hours (0..24) on the clock now.
+  get hour() { return this.tod * 24; }
+
+  // Night: from sunset (18:00) until sunrise (06:00), when you can sleep.
+  get night() { const h = this.hour; return h >= 18 || h < 6; }
+
+  // What part of the day it is, in words.
+  get partOfDay() {
+    const h = this.hour;
+    return h < 5 ? 'NIGHT' : h < 7 ? 'SUNRISE' : h < 12 ? 'MORNING' : h < 14 ? 'NOON' : h < 17 ? 'AFTERNOON' : h < 19 ? 'SUNSET' : h < 22 ? 'EVENING' : 'NIGHT';
+  }
+
+  // Seconds of clock from now until the next sunrise (06:00).
+  untilSunrise() { return ((0.25 - this.tod + 1) % 1) * DAY; }
 
   get weatherName() {
     return this.storm > 0.5 ? 'storm' : this.rain > 0.5 ? 'rain' : 'clear';

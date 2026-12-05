@@ -15,7 +15,7 @@
 import { arrowMesh, arrowMatrix, ARROW_LEN } from './bow.js';
 import { multiply, translation, rotationY } from './math.js';
 import { transformPoint } from './character.js';
-import { strike } from './combat.js';
+import { strike, canHurt } from './combat.js';
 import { groundY } from './terrain.js';
 import { nearestOnBox } from './collide.js';
 
@@ -34,7 +34,8 @@ export function pointHit(p, scene, bodies, ignore = null) {
   const [x, y, z] = p;
   if (y <= groundY(x, z)) return { world: true };
   for (const b of bodies) {
-    if (b === ignore || !b.alive) continue;
+    // Someone the shooter can't hurt: the arrow (or fire) passes through.
+    if (b === ignore || !b.alive || (ignore && !canHurt(ignore, b))) continue;
     const s = b.character.scale, r = b.character.hitR ?? NPC_R * s;
     if ((x - b.x) ** 2 + (z - b.z) ** 2 < r * r && y < groundY(b.x, b.z) + (b.character.hitH ?? NPC_H * s)) return { body: b };
   }
@@ -71,6 +72,8 @@ function invertRigid(m) {
   return r;
 }
 
+const NOBODY = [];
+
 export class Arrows {
   constructor() {
     this.flying = [];  // { p, v, age, owner, damage }
@@ -81,6 +84,12 @@ export class Arrows {
   // `owner`, doing `damage` to whoever it hits.
   fire(pos, vel, owner = null, damage = 0) {
     this.flying.push({ p: pos.slice(), v: vel.slice(), age: 0, owner, damage });
+  }
+
+  // An arrow someone else's browser loosed (main.js), just to see it fly:
+  // it hits nobody, only sticks where it lands.
+  show(pos, vel) {
+    this.flying.push({ p: pos.slice(), v: vel.slice(), age: 0, owner: null, damage: 0, ghost: true });
   }
 
   // Forget arrows stuck in this character (it's gone).
@@ -104,7 +113,7 @@ export class Arrows {
       const n = Math.max(1, Math.ceil(Math.hypot(...d) / STEP));
       for (let i = 1; i <= n; i++) {
         const q = [old[0] + d[0] * i / n, old[1] + d[1] * i / n, old[2] + d[2] * i / n];
-        const hit = pointHit(q, scene, bodies, a.owner);
+        const hit = pointHit(q, scene, a.ghost ? NOBODY : bodies, a.owner);
         if (hit) {
           this.stick(a, q, hit);
           return false;

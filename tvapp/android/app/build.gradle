@@ -1,0 +1,42 @@
+// The TV app: one screen, a full-screen WebView of the live game
+// (https://saudalomari.github.io/W3DG/). No game code is bundled, so the
+// app never needs updating when the game changes.
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'io.github.saudalomari.w3dg'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.github.saudalomari.w3dg'
+        minSdk 21
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    // Signed with a key kept in the repo (w3dg-tv.keystore), so every build
+    // carries the same signature and a new APK installs over the old one.
+    signingConfigs {
+        release {
+            storeFile file('../w3dg-tv.keystore')
+            storePassword 'w3dg-tv-app'
+            keyAlias 'w3dg'
+            keyPassword 'w3dg-tv-app'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

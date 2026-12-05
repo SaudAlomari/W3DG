@@ -11,10 +11,6 @@
 //   uuser        one user: APPROVE / REJECT (pending), FREEZE / UNFREEZE,
 //                DELETE USER (the server refuses these on admins)
 //   udelete      "are you sure?"
-//   entry        typing into one of those boxes with the on-screen grid
-//                (the gamepad's way in; the keyboard types straight into the
-//                focused box, and tapping a box on a phone brings up its
-//                own keyboard)
 //   worlds       your worlds (the ones you own and the ones you're
 //                invited into) and ADD WORLD (2 of your own at most)
 //   wname        typing a new world's name
@@ -34,15 +30,19 @@
 //                (see settings.js; the touch controls show behind it while
 //                it's open, so you can see the change)
 //   players      who else is in the world right now, and who's running it
+//   cmd          admin only (COMMAND BLOCK in the pause menu): type a command
+//                (help() lists them; main.js runs them) and see what it said
 //   notice       a message and OK (kicked, declined, connection lost)
 //
 // Works the same with the mouse (point and click, or tap on a phone), the
 // keyboard (arrows / WASD, Enter, Esc) and a gamepad (D-pad or left stick,
-// A to pick, B to go back). Text is typed on the keyboard or picked letter
-// by letter from the on-screen grid.
+// A to pick, B to go back). Picking a text box (click, tap, A) brings up
+// the game's own keyboard (keyboard.js); a real keyboard also types
+// straight into the box picked, but only what's on the game's keyboard.
 
 import { seedFromId } from './terrain.js';
-import { text, textWidth, rgb, hasGlyph } from './font.js';
+import { text, textWidth, rgb } from './font.js';
+import { Keyboard, KEYBOARD_CHARS, KEYBOARD_TOP } from './keyboard.js';
 import { OPTIONS, defaultAppearance, randomAppearance, optionName } from './appearance.js';
 import { settings, set as setSetting, DEFAULTS, MARGIN_MAX, MARGIN_STEP } from './settings.js';
 import * as auth from './account.js';
@@ -65,26 +65,43 @@ const C = {
   note: rgb(230, 120, 80),
 };
 
-// The on-screen letter grid for typing (rows of keys).
-const GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', "456789-'"];
-// Usernames (for INVITE USER).
-const USER_GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', '456789-_'];
 const INVITE_MAX = 16;
-// The login / register page's grid: the characters an email needs too.
-const AUTH_GRID = ['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ0123', '456789@._-'];
+const CMD_LINES = 12;  // lines of the command block's output kept
 
-// The boxes on the login and register pages.
-const FIELDS = {
-  login: { label: 'EMAIL OR USERNAME', max: 100 },
-  password: { label: 'PASSWORD', max: auth.PASSWORD_MAX, secret: true },
-  email: { label: 'EMAIL', max: 100, type: 'email' },
-  username: { label: 'USERNAME', max: 16 },
-  rpass: { label: 'PASSWORD', max: auth.PASSWORD_MAX, secret: true },
-  rpass2: { label: 'CONFIRM PASSWORD', max: auth.PASSWORD_MAX, secret: true },
+// What each kind of box takes: allow(ch, typed so far) gives back what goes
+// in (lower-cased, say) or null to refuse it. `letters` is how the game's
+// keyboard shows (and types) letters: 'lower', 'upper' or 'any' (SHIFT).
+const only = (re, f = (c) => c) => (ch) => (re.test(ch) ? f(ch) : null);
+const lower = (re) => only(re, (c) => c.toLowerCase());
+const ALLOW = {
+  secret: (ch) => (ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) <= 126 ? ch : null),
+  email: lower(/^[A-Za-z0-9@._+-]$/),
+  user: lower(/^[A-Za-z0-9_-]$/),
+  cmd: lower(/^[A-Za-z0-9()_ ,+;-]$/),
+  // Names: capitals, digits, - and ', and single spaces between words.
+  name: (ch, v = '') => {
+    if (ch === ' ') return v && !v.endsWith(' ') ? ' ' : null;
+    return /^[A-Za-z0-9'-]$/.test(ch) ? ch.toUpperCase() : null;
+  },
 };
+
+// The text boxes: on the login / register pages, the command block, and
+// the name / world name / invite pages (those type into this.field).
+const FIELDS = {
+  login: { label: 'EMAIL OR USERNAME', max: 100, allow: ALLOW.email, letters: 'lower' },
+  password: { label: 'PASSWORD', max: auth.PASSWORD_MAX, secret: true, allow: ALLOW.secret, letters: 'any' },
+  email: { label: 'EMAIL', max: 100, allow: ALLOW.email, letters: 'lower' },
+  username: { label: 'USERNAME', max: 16, allow: ALLOW.user, letters: 'lower' },
+  rpass: { label: 'PASSWORD', max: auth.PASSWORD_MAX, secret: true, allow: ALLOW.secret, letters: 'any' },
+  rpass2: { label: 'CONFIRM PASSWORD', max: auth.PASSWORD_MAX, secret: true, allow: ALLOW.secret, letters: 'any' },
+  cmd: { label: 'COMMAND', max: 40, allow: ALLOW.cmd, letters: 'lower', okLabel: 'RUN' },
+  name: { label: 'NAME', max: NAME_MAX, allow: ALLOW.name, letters: 'upper', page: true },
+  wname: { label: 'WORLD NAME', max: WORLD_NAME_MAX, allow: ALLOW.name, letters: 'upper', page: true },
+  winvite: { label: 'USERNAME', max: INVITE_MAX, allow: ALLOW.user, letters: 'lower', page: true, okLabel: 'INVITE' },
+};
+const NAME_PAGES = ['name', 'wname', 'winvite'];
 const BOX_CHARS = 37; // characters that fit in a box
 const LIST_PAGE = 8;  // users shown a page
-const CELL_W = 18, CELL_H = 14, GRID_X = (W - GRID[0].length * CELL_W) / 2, GRID_Y = 92;
 
 // Gamepad (standard mapping).
 const PAD = { A: 0, B: 1, X: 2, SELECT: 8, START: 9, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 };
@@ -114,18 +131,17 @@ export class Menu {
     this.padHeld = new Set();
     this.repeat = { dir: null, t: 0 };
 
-    this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '' };
-    this.caps = false;     // the grid types capitals into a password
+    this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '', cmd: '' };
+    this.cmdOut = [];      // the command block's output
+    this.kb = new Keyboard(); // the game's own keyboard
     this.busy = false;     // waiting for the server
     this.userLists = {};   // admin: { pending: [...], registered: [...] }
     this.listKind = 'pending';
     this.listPage = 0;
-    this.pointerType = 'mouse';
     this.lookYaw = 0;      // the look page's preview: turned by hand, not on its own
     this.drag = null;      // a pointer turning it: { id, x, y, moved }
     this.skipClick = false;
     canvas.addEventListener('pointerdown', (e) => {
-      this.pointerType = e.pointerType;
       // The look page: a drag (left mouse button or a finger) turns the
       // preview. It only counts as a drag once it has moved a little, so a
       // plain tap or click still picks the row under it.
@@ -160,26 +176,30 @@ export class Menu {
     canvas.addEventListener('pointercancel', endDrag);
     window.addEventListener('keydown', (e) => this.onKey(e), true);
     document.addEventListener('paste', (e) => {
-      if (this.active && this.typing && e.target !== this.input) {
-        e.preventDefault();
-        for (const ch of e.clipboardData?.getData('text') ?? '') if (this.formField() || hasGlyph(ch) || ch === ' ') this.type(ch);
-      }
+      if (!this.active || !this.typing) return;
+      e.preventDefault();
+      for (const ch of e.clipboardData?.getData('text') ?? '') this.typeChar(ch);
     });
     canvas.addEventListener('mousemove', (e) => {
       if (!this.active || document.pointerLockElement || this.drag?.moved) return;
+      const [x, y] = this.framePoint(e);
+      if (this.kb.contains(x, y)) { this.kb.hover(x, y); return; }
       const i = this.itemAt(e);
       if (i >= 0 && !this.items[i].disabled) this.focus = i;
     });
     canvas.addEventListener('click', (e) => {
       if (!this.active || document.pointerLockElement) return;
       if (this.skipClick) { this.skipClick = false; return; }
+      // The keyboard first: a key, or (anywhere else) closing it.
+      const [x, y] = this.framePoint(e);
+      if (this.kb.click(x, y)) return;
+      this.kb.hide();
       const i = this.itemAt(e);
       if (i < 0) return;
       this.focus = i;
       const it = this.items[i];
       // A row with values: the left part steps back, the rest forward.
       if (it.change) it.change(this.pointX(e) < it.x + it.w * 0.4 ? -1 : 1);
-      else if (it.field) { if (this.pointerType === 'touch') this.phoneKeyboard(it.field); } // focused: type away
       else this.activate();
     });
   }
@@ -189,20 +209,22 @@ export class Menu {
   open(page, { keepFocus = false, keepField = false } = {}) {
     if (!this.active) this.snapshotPad();
     this.active = true;
-    if (page !== this.page) this.note = '';
+    if (page !== this.page) { this.note = ''; this.kb.hide(); }
     this.page = page;
-    if (['name', 'wname', 'winvite'].includes(page) && !keepField) this.field = '';
+    if (NAME_PAGES.includes(page) && !keepField) this.field = '';
     if (page === 'worlds') this.loadWorlds();
     if (page === 'world' && !keepField) this.loadWorld();
     this.build();
     if (!keepFocus) this.focus = this.items.findIndex((it) => !it.disabled);
     if (document.pointerLockElement) document.exitPointerLock();
+    // A page that's only for typing a name: the keyboard comes straight up.
+    if (NAME_PAGES.includes(page)) this.openKeyboard(page);
   }
 
   close() {
     this.active = false;
     this.page = null;
-    this.input?.blur();
+    this.kb.hide();
   }
 
   // --- Accounts --------------------------------------------------------------
@@ -218,8 +240,8 @@ export class Menu {
   }
 
   formField() {
-    if (this.page === 'entry') return this.entryField;
-    return this.items[this.focus]?.field ?? null;
+    const f = this.items[this.focus]?.field;
+    return f && !FIELDS[f].page ? f : null;
   }
 
   async submitAuth() {
@@ -244,13 +266,14 @@ export class Menu {
     if (err?.pending) {
       // Made, but an admin has to approve it before it can log in.
       const name = f.username;
-      this.form = { login: name, password: '', email: '', username: '', rpass: '', rpass2: '' };
+      this.form = { login: name, password: '', email: '', username: '', rpass: '', rpass2: '', cmd: '' };
       this.open('login');
       this.say('ACCOUNT MADE: AN ADMIN MUST APPROVE IT FIRST');
       return;
     }
     if (err) return this.say(err);
-    this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '' };
+    this.form = { login: '', password: '', email: '', username: '', rpass: '', rpass2: '', cmd: '' };
+    this.cmdOut = [];      // the command block's output
     this.open('worlds');
     this.say(`WELCOME, ${auth.account.username}`);
   }
@@ -376,55 +399,75 @@ export class Menu {
     this.open('login');
   }
 
-  // Phones: a hidden text box, so tapping a box brings up the phone's own
-  // keyboard. What's typed there is copied into the form.
-  phoneKeyboard(field) {
-    if (!this.input) {
-      const el = this.input = document.createElement('input');
-      el.setAttribute('autocapitalize', 'none');
-      el.setAttribute('autocorrect', 'off');
-      el.setAttribute('spellcheck', 'false');
-      el.style.cssText = 'position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;font-size:16px;border:0;padding:0;';
-      (this.canvas.parentElement ?? document.body).appendChild(el);
-      el.addEventListener('input', () => {
-        const f = this.inputField;
-        if (!f) return;
-        this.form[f] = '';
-        for (const ch of el.value) this.typeForm(f, ch);
-        if (el.value !== this.form[f]) el.value = this.form[f];
-      });
-      el.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); el.blur(); this.next(); }
-      });
-      el.addEventListener('blur', () => { this.inputField = null; });
-    }
-    const def = FIELDS[field];
-    this.inputField = field;
-    this.input.type = def.secret ? 'password' : def.type ?? 'text';
-    this.input.value = this.form[field];
-    this.input.focus();
-  }
-
   // Enter in a box: on to the next box, or send the form from the last one.
   next() {
     const fields = this.items.filter((it) => it.field);
     const i = fields.indexOf(this.items[this.focus]);
     if (i >= 0 && i < fields.length - 1) this.focus = this.items.indexOf(fields[i + 1]);
+    else if (this.page === 'cmd') this.runCommand();
     else this.submitAuth();
   }
 
-  typeForm(f, ch) {
+  // The command block: run what's typed (main.js knows the commands).
+  async runCommand() {
+    const line = this.form.cmd.trim();
+    if (!line) return;
+    this.form.cmd = '';
+    this.cmdOut.push(`> ${line}`);
+    const said = await this.hooks.command?.(line);
+    for (const l of [].concat(said ?? [])) this.cmdOut.push(l);
+    this.cmdOut = this.cmdOut.slice(-CMD_LINES);
+  }
+
+  // --- The game's keyboard --------------------------------------------------
+
+  // What typing goes into: a box (FIELDS key), as the keyboard wants it.
+  target(f) {
     const def = FIELDS[f];
-    if (this.form[f].length >= def.max) return;
-    const code = ch.charCodeAt(0);
-    if (def.secret) {
-      if (code < 32 || code > 126) return;
-    } else {
-      ch = ch.toLowerCase();
-      if (!/[a-z0-9@._+-]/.test(ch)) return;
-      if (f === 'username' && !/[a-z0-9_-]/.test(ch)) return;
-    }
-    this.form[f] += ch;
+    const onPage = def.page;
+    return {
+      label: def.label, max: def.max, secret: def.secret, letters: def.letters, okLabel: def.okLabel,
+      allow: def.allow,
+      get: () => (onPage ? this.field : this.form[f]),
+      set: (v) => { if (onPage) this.field = v; else this.form[f] = v; },
+      ok: () => this.keyboardOk(f),
+    };
+  }
+
+  openKeyboard(f) {
+    this.kb.show(this.target(f));
+    const i = this.items.findIndex((it) => it.field === f);
+    if (i >= 0) this.focus = i;
+  }
+
+  // OK on the game's keyboard.
+  keyboardOk(f) {
+    if (this.busy) return;
+    if (f === 'cmd') { this.runCommand(); return; }       // stays up for the next one
+    if (FIELDS[f].page) { this.submit(); return; }        // the page moves on (or says why not)
+    // Login / register: on to the next box, or send the form from the last.
+    const fields = this.items.filter((it) => it.field).map((it) => it.field);
+    const i = fields.indexOf(f);
+    if (i >= 0 && i < fields.length - 1) this.openKeyboard(fields[i + 1]);
+    else { this.kb.hide(); this.submitAuth(); }
+  }
+
+  // The box typing goes into without the game's keyboard up (a real
+  // keyboard): the one picked, or the name page's.
+  typingField() {
+    return this.formField() ?? (NAME_PAGES.includes(this.page) ? this.page : null);
+  }
+
+  // A character from a real keyboard (or pasted): only what's on the
+  // game's keyboard, and what the box takes.
+  typeChar(ch) {
+    if (this.kb.open) { this.kb.type(ch); return; }
+    const f = this.typingField();
+    if (!f || !KEYBOARD_CHARS.has(ch)) return;
+    const t = this.target(f), v = t.get();
+    if (v.length >= t.max) return;
+    const c = t.allow(ch, v);
+    if (c != null) t.set(v + c);
   }
 
   // Lay out the current page's items: each { label, x, y, w, h, act, ... }.
@@ -518,18 +561,6 @@ export class Menu {
           { label: 'YES, DELETE', disabled: this.busy, act: () => this.userAction('delete', `${this.user.username} WAS DELETED`) },
         ], 120);
         break;
-      case 'entry': {
-        AUTH_GRID.forEach((row, r) => [...row].forEach((ch, c) => items.push({
-          label: ch, key: true, x: GRID_X + c * CELL_W, y: GRID_Y + r * CELL_H, w: CELL_W - 2, h: CELL_H - 2,
-          act: () => this.type(ch),
-        })));
-        const y = GRID_Y + AUTH_GRID.length * CELL_H + 6, bw = 40, gap = 5, x0 = (W - (4 * bw + 3 * gap)) / 2;
-        const secret = FIELDS[this.entryField]?.secret;
-        [secret ? [this.caps ? 'UPPER' : 'LOWER', () => { this.caps = !this.caps; }] : ['CLEAR', () => { this.form[this.entryField] = ''; }],
-          ['DEL', () => this.erase()], ['OK', () => this.submit()], ['BACK', () => this.back()]]
-          .forEach(([label, act], i) => items.push({ label, key2: i, x: x0 + i * (bw + gap), y, w: bw, h: 13, act }));
-        break;
-      }
       case 'worlds': {
         const all = this.worldList ?? [];
         list(all.map((w) => ({
@@ -590,6 +621,7 @@ export class Menu {
         list([
           { label: 'RESUME', act: () => this.hooks.resume() },
           ...(owner ? [{ label: 'INVITE USER', act: () => this.open('winvite') }] : []),
+          ...(auth.account.role === 'admin' ? [{ label: 'COMMAND BLOCK', act: () => this.open('cmd') }] : []),
           { label: `PLAYERS (${this.hooks.players().length + 1})`, act: () => this.open('players') },
           { label: 'SETTINGS', act: () => this.open('settings') },
           { label: 'SAVE GAME', disabled: this.busy, act: () => this.saveNow() },
@@ -613,6 +645,13 @@ export class Menu {
         ], 70, 220, 13);
         break;
       }
+      case 'cmd': {
+        fields(['cmd'], 40);
+        const bw = 72, gap = 12, x0 = (W - (3 * bw + 2 * gap)) / 2;
+        [['RUN', () => this.runCommand()], ['HELP', () => { this.form.cmd = 'help()'; this.runCommand(); }], ['BACK', () => this.back()]]
+          .forEach(([label, act], i) => items.push({ label, x: x0 + i * (bw + gap), y: 60, w: bw, h: 13, act }));
+        break;
+      }
       case 'players': {
         const names = this.hooks.players();
         list(names.map((n) => ({ label: n, disabled: true })), 62, 220, 12, 2);
@@ -631,12 +670,17 @@ export class Menu {
       case 'look': {
         // One row per option: LEFT / RIGHT (or clicking the < or > half)
         // steps through its values; A / Enter / a click steps forward.
+        // A woman has no BEARD row (and no beard).
         const x = 6, w = 172;
-        OPTIONS.forEach((o, i) => {
-          const change = (d) => { this.look[o.key] = (this.look[o.key] + d + o.values.length) % o.values.length; };
+        const rows = OPTIONS.filter((o) => !(o.key === 'beard' && this.look.sex === 1));
+        rows.forEach((o, i) => {
+          const change = (d) => {
+            this.look[o.key] = (this.look[o.key] + d + o.values.length) % o.values.length;
+            if (o.key === 'sex') { this.look.beard = 0; if (this.look.sex === 1 && this.look.hair === 0) this.look.hair = 1; }
+          };
           items.push({ x, y: 34 + i * 13, w, h: 11, label: o.label, detail: `< ${optionName(this.look, o)} >`, change, act: () => change(1) });
         });
-        const y = 34 + OPTIONS.length * 13 + 4;
+        const y = 34 + rows.length * 13 + 4;
         [['RANDOM', () => { this.look = randomAppearance(); }],
           [this.busy ? 'MAKING...' : 'CREATE CHARACTER', () => this.create()],
           ['BACK', () => this.back()]]
@@ -646,16 +690,11 @@ export class Menu {
       case 'winvite':
       case 'wname':
       case 'name': {
-        const grid = this.page === 'winvite' ? USER_GRID : GRID;
-        grid.forEach((row, r) => [...row].forEach((ch, c) => items.push({
-          label: ch, key: true, x: GRID_X + c * CELL_W, y: GRID_Y + r * CELL_H, w: CELL_W - 2, h: CELL_H - 2,
-          act: () => this.type(ch),
-        })));
-        const y = GRID_Y + grid.length * CELL_H + 6, bw = 40, gap = 5, x0 = (W - (4 * bw + 3 * gap)) / 2;
-        const invite = this.page === 'winvite';
-        [invite ? ['CLEAR', () => { this.field = ''; }] : ['SPACE', () => this.type(' ')], ['DEL', () => this.erase()],
-          [invite ? 'INVITE' : 'OK', () => this.submit()], ['BACK', () => this.back()]]
-          .forEach(([label, act], i) => items.push({ label, x: x0 + i * (bw + gap), y, w: bw, h: 13, act }));
+        // The box (picking it brings the keyboard back up), OK and BACK.
+        items.push({ ...this.fieldBox(), field: this.page, label: FIELDS[this.page].label, nameBox: true });
+        const bw = 90, gap = 10, x0 = (W - (2 * bw + gap)) / 2;
+        [[this.page === 'winvite' ? 'INVITE' : 'OK', () => this.submit()], ['BACK', () => this.back()]]
+          .forEach(([label, act], i) => items.push({ label, x: x0 + i * (bw + gap), y: 82, w: bw, h: 13, act }));
         break;
       }
     }
@@ -670,12 +709,6 @@ export class Menu {
       case 'ulist': this.open('users'); break;
       case 'uuser': this.open('ulist'); break;
       case 'udelete': this.open('uuser'); break;
-      case 'entry': {
-        const f = this.entryField;
-        this.open(this.entryFrom);
-        this.focus = Math.max(0, this.items.findIndex((it) => it.field === f));
-        break;
-      }
       case 'wname': this.open('worlds'); break;
       case 'world': this.world = null; this.open('worlds'); break;
       case 'name': this.open('world'); break;
@@ -685,42 +718,23 @@ export class Menu {
       case 'mremove': this.open('members'); break;
       case 'waiting': this.hooks.cancelJoin(); this.open('world'); break;
       case 'pause': this.hooks.resume(); break;
-      case 'players': case 'settings': this.open('pause'); break;
+      case 'players': case 'settings': case 'cmd': this.open('pause'); break;
       case 'notice': this.hooks.toTitle(); break;
     }
   }
 
   // --- Text entry ------------------------------------------------------------
 
-  get typing() { return ['name', 'wname', 'winvite'].includes(this.page) || !!this.formField(); }
-  get fieldMax() {
-    if (this.page === 'entry') return FIELDS[this.entryField].max;
-    return { winvite: INVITE_MAX, wname: WORLD_NAME_MAX }[this.page] ?? NAME_MAX;
-  }
-
-  type(ch) {
-    const f = this.formField();
-    if (f) {
-      // The grid's letters are capitals: lower case unless CAPS is on.
-      if (this.page === 'entry' && /[A-Z]/.test(ch) && !this.caps) ch = ch.toLowerCase();
-      this.typeForm(f, ch);
-      return;
-    }
-    const max = this.fieldMax;
-    if (this.page === 'winvite' && !/^[A-Za-z0-9_-]$/.test(ch)) return;
-    if (this.page !== 'winvite' && ch === '_') return;
-    if (ch === ' ' && (!this.field || this.field.endsWith(' '))) return;
-    if (this.field.length < max) this.field += ch.toUpperCase();
-  }
+  get typing() { return !!this.typingField(); }
 
   erase() {
-    const f = this.formField();
-    if (f) this.form[f] = this.form[f].slice(0, -1);
-    else this.field = this.field.slice(0, -1);
+    const f = this.typingField();
+    if (!f) return;
+    const t = this.target(f);
+    t.set(t.get().slice(0, -1));
   }
 
   submit() {
-    if (this.page === 'entry') { this.back(); return; }
     if (this.formField()) { this.next(); return; }
     const v = this.field.trim();
     if (this.busy) return;
@@ -761,14 +775,7 @@ export class Menu {
   activate() {
     const it = this.items[this.focus];
     if (!it || it.disabled) return;
-    if (it.field) {
-      // A box: type into it with the on-screen grid.
-      this.entryFrom = this.page;
-      this.entryField = it.field;
-      this.caps = false;
-      this.open('entry');
-      return;
-    }
+    if (it.field) { this.openKeyboard(it.field); return; } // a box: up comes the keyboard
     it.act();
   }
 
@@ -798,11 +805,14 @@ export class Menu {
 
   onKey(e) {
     if (!this.active) return;
-    if (this.input && e.target === this.input) return; // the phone's keyboard
+    if (this.kb.open) {
+      if (this.kb.onKey(e)) { e.preventDefault(); e.stopImmediatePropagation(); }
+      return;
+    }
     let handled = true;
     const k = e.code;
     const form = !!this.formField();
-    if (this.typing && e.key.length === 1 && (form || hasGlyph(e.key)) && !e.ctrlKey && !e.metaKey && !e.altKey) this.type(e.key);
+    if (this.typing && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) this.typeChar(e.key);
     else if (k === 'Tab' && (this.page === 'login' || this.page === 'register')) this.move(0, e.shiftKey ? -1 : 1);
     else if (k === 'ArrowUp' || (!this.typing && k === 'KeyW')) this.move(0, -1);
     else if (k === 'ArrowDown' || (!this.typing && k === 'KeyS')) this.move(0, 1);
@@ -824,6 +834,11 @@ export class Menu {
   pointX(e) {
     const r = this.canvas.getBoundingClientRect();
     return (e.clientX - r.left) / r.width * W;
+  }
+
+  framePoint(e) {
+    const r = this.canvas.getBoundingClientRect();
+    return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H];
   }
 
   itemAt(e) {
@@ -877,7 +892,10 @@ export class Menu {
       const rx = this.pad()?.axes[2] ?? 0;
       if (Math.abs(rx) > 0.2) this.lookYaw += Math.sign(rx) * (Math.abs(rx) - 0.2) / 0.8 * STICK_TURN * dt;
     }
-    if (pressed(PAD.A)) this.activate();
+    this.kb.update(dt);
+    const kb = this.kb.open;
+    if (kb) this.kb.pad(pressed, (i) => now.has(i), dt);
+    else if (pressed(PAD.A)) this.activate();
     else if (pressed(PAD.B)) this.back();
     else if (pressed(PAD.X) && this.typing) this.erase();
     // Select opened the pause menu, so it closes it too (Start is the game
@@ -892,12 +910,13 @@ export class Menu {
     const dirs = [[PAD.UP, 0, -1], [PAD.DOWN, 0, 1], [PAD.LEFT, -1, 0], [PAD.RIGHT, 1, 0]];
     const held = dirs.find(([b]) => now.has(b));
     if (!held) { this.repeat.dir = null; return; }
+    const move = (dx, dy) => (this.kb.open ? this.kb.move(dx, dy) : this.move(dx, dy));
     if (this.repeat.dir !== held[0]) {
       this.repeat = { dir: held[0], t: REPEAT_DELAY };
-      this.move(held[1], held[2]);
+      move(held[1], held[2]);
     } else if ((this.repeat.t -= dt) <= 0) {
       this.repeat.t = REPEAT_RATE;
-      this.move(held[1], held[2]);
+      move(held[1], held[2]);
     }
   }
 
@@ -964,11 +983,6 @@ export class Menu {
         text(renderer, `DELETE ${this.user.username}?`, W / 2, 72, 2, C.title, { align: 'center' });
         head('THEIR ACCOUNT IS GONE FOR GOOD', 96);
         break;
-      case 'entry':
-        text(renderer, FIELDS[this.entryField].label, W / 2, 14, 2, C.hi, { align: 'center' });
-        if (FIELDS[this.entryField].secret) head(this.caps ? 'TYPING CAPITALS' : 'TYPING LOWER CASE', 36);
-        this.drawField(renderer);
-        break;
       case 'worlds':
         text(renderer, 'W3DG', W / 2, 14, 4, C.title, { align: 'center' });
         head('CHOOSE A WORLD', 48);
@@ -992,12 +1006,10 @@ export class Menu {
       case 'wname':
         text(renderer, 'ADD WORLD', W / 2, 14, 2, C.hi, { align: 'center' });
         head('NAME YOUR WORLD', 36);
-        this.drawField(renderer);
         break;
       case 'winvite':
         text(renderer, 'INVITE USER', W / 2, 14, 2, C.hi, { align: 'center' });
         head(`THEIR USERNAME - TO PLAY IN ${(this.hooks.world() ?? this.world)?.name ?? ''}`, 36);
-        this.drawField(renderer);
         break;
       case 'members':
         text(renderer, 'MEMBERS', W / 2, 20, 2, C.hi, { align: 'center' });
@@ -1024,6 +1036,13 @@ export class Menu {
           text(renderer, all ? 'EVERYONE IS PAUSED: THE WORLD HAS STOPPED' : 'OTHERS ARE STILL PLAYING: YOU CAN BE ATTACKED',
             W / 2, 72, 1, all ? C.head : this.time * 2 & 1 ? C.title : C.note, { align: 'center' });
         }
+        break;
+      case 'cmd':
+        text(renderer, 'COMMAND BLOCK', W / 2, 12, 2, C.hi, { align: 'center' });
+        // With the keyboard up, only the last few lines fit above it.
+        (this.kb.open ? this.cmdOut.slice(-4) : this.cmdOut)
+          .forEach((l, i) => text(renderer, l.slice(0, 50), 14, 82 + i * 10, 1, l.startsWith('>') ? C.head : C.text));
+        if (!this.cmdOut.length) text(renderer, 'TYPE HELP() TO SEE THE COMMANDS', W / 2, 82, 1, C.dim, { align: 'center' });
         break;
       case 'settings':
         text(renderer, 'SETTINGS', W / 2, 36, 2, C.hi, { align: 'center' });
@@ -1055,7 +1074,6 @@ export class Menu {
       case 'name':
         text(renderer, 'NEW CHARACTER', W / 2, 14, 2, C.hi, { align: 'center' });
         head(`NAME YOUR CHARACTER IN ${this.world?.name ?? ''}`, 36);
-        this.drawField(renderer);
         break;
     }
     if (['worlds', 'world', 'wname', 'name'].includes(this.page)) {
@@ -1066,11 +1084,18 @@ export class Menu {
     }
     this.items.forEach((it, i) => this.drawItem(renderer, it, i === this.focus));
     if (this.page === 'look') {
-      text(renderer, 'STARTS IN PLAIN CLOTHES', 92, 212, 1, C.dim, { align: 'center' });
-      text(renderer, 'DRAG OR R-STICK: TURN', 252, 212, 1, C.dim, { align: 'center' });
+      text(renderer, 'STARTS WITH A SHORTSWORD', 92, 213, 1, C.dim, { align: 'center' });
+      text(renderer, 'DRAG OR R-STICK: TURN', 252, 213, 1, C.dim, { align: 'center' });
     }
-    if (this.note) text(renderer, this.note, this.page === 'look' ? 92 : W / 2, 206, 1, this.noteTime < 0.25 && (this.noteTime * 16 & 1) ? C.hi : C.note, { align: 'center' });
-    text(renderer, this.hint(), W / 2, 226, 1, C.dim, { align: 'center' });
+    const kb = this.kb.open;
+    // The keyboard covers the bottom: the note goes just above it.
+    if (kb) this.kb.draw(renderer, { pad: !!this.pad() });
+    if (this.note) {
+      const y = kb ? KEYBOARD_TOP - 10 : 206, x = this.page === 'look' ? 92 : W / 2;
+      if (kb) { const w = textWidth(this.note) + 8; rect(renderer, x - w / 2, y - 2, w, 11, C.box, C.box); }
+      text(renderer, this.note, x, y, 1, this.noteTime < 0.25 && (this.noteTime * 16 & 1) ? C.hi : C.note, { align: 'center' });
+    }
+    if (!kb) text(renderer, this.hint(), W / 2, 226, 1, C.dim, { align: 'center' });
   }
 
   // What a form box shows: stars for a password, and the end of anything
@@ -1080,19 +1105,25 @@ export class Menu {
     return v.length > room ? v.slice(v.length - room) : v;
   }
 
-  drawField(renderer) {
-    const max = this.fieldMax;
+  // The name pages' box: big letters for short names.
+  fieldBox() {
+    const max = FIELDS[this.page].max;
     const scale = max > 16 ? 1 : 2, w = Math.min(300, Math.max(160, textWidth('M'.repeat(max), scale) + 12)), h = 7 * scale + 8;
-    const x = (W - w) / 2, y = 54;
-    rect(renderer, x, y, w, h, C.box, C.boxEdge);
-    const value = this.page === 'entry' ? this.boxText(this.entryField, Math.floor((w - 12) / 6) - 1) : this.field;
-    const len = this.page === 'entry' ? this.form[this.entryField].length : this.field.length;
-    const shown = value + (this.time * 2.5 & 1 && len < max ? '_' : ' ');
+    return { x: (W - w) / 2, y: 54, w, h, scale };
+  }
+
+  drawField(renderer, sel) {
+    const { x, y, w, h, scale } = this.fieldBox();
+    rect(renderer, x, y, w, h, C.box, sel ? C.selEdge : C.boxEdge);
+    const len = this.field.length;
+    const shown = this.field + (this.time * 2.5 & 1 && len < FIELDS[this.page].max ? '_' : ' ');
     text(renderer, shown, x + 6, y + 4, scale, C.hi);
+    if (sel) text(renderer, '>', x - 8, y + h / 2 - 3, 1, C.selEdge);
   }
 
   drawItem(renderer, it, sel) {
     const col = it.disabled ? C.off : sel ? C.hi : C.text;
+    if (it.nameBox) { this.drawField(renderer, sel); return; }
     if (it.field) {
       // A form box: its name above, what's typed inside.
       text(renderer, it.label, it.x, it.y - 9, 1, sel ? C.head : C.dim);
@@ -1125,10 +1156,10 @@ export class Menu {
   }
 
   hint() {
-    if (this.page === 'login' || this.page === 'register') return 'TYPE IN THE BOX  ENTER: NEXT  A: LETTER GRID';
-    if (this.page === 'entry') return 'PICK LETTERS  X: DELETE  START/ENTER: DONE';
+    if (this.page === 'login' || this.page === 'register') return 'PICK A BOX (CLICK, TAP, A) TO TYPE  ENTER: NEXT';
+    if (this.page === 'cmd') return 'PICK THE BOX TO TYPE  ENTER: RUN  ESC/B: BACK';
     if (this.page === 'checking') return '';
-    if (this.typing) return 'TYPE, OR PICK LETTERS - ENTER/START: OK  ESC/B: BACK';
+    if (NAME_PAGES.includes(this.page)) return 'PICK THE BOX TO TYPE  ENTER/START: OK  ESC/B: BACK';
     if (this.page === 'look' || this.page === 'settings') return 'ARROWS/D-PAD: CHOOSE, CHANGE  A: PICK  B: BACK';
     if (this.page === 'worlds') return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK';
     return 'ARROWS/D-PAD: CHOOSE  ENTER/A: PICK  ESC/B: BACK';

@@ -8,15 +8,32 @@
 //   w, r, p, t     walk / run blends, walk-cycle phase, time (idle sway)
 //   hy, hp         head yaw / pitch
 //   a, wp          attack progress (-1 = not swinging), weapon id
+//   ar             a player's armour (gear.js id, or null): main.js dresses
+//                  their puppet in it
 //   b, ai, d, f    block, aim, bow draw, fire heat (0..1 each)
 //   ap, s, l       aim pitch, punching side, arrow on the string
-//   fl, fa, sk, g  flinch, fall (dead), sink into the ground, gone
+//   fl, fa, sk, g  flinch, fall (dead, or lying down), sink into the ground
+//                  (negative: raised, on a bed or flying), gone
+// NPCs also send:
+//   hl, dead       health (0..1), dead
+//   ho, fo         temper (0 weak, 1 hostile: a guest's blows can land, 2
+//                  defensive), fighting someone
+// Both, while breathing fire:
+//   fd             which way the fire goes (unit vector): everyone sees it
+// Players also send:
+//   dd             dead
+//   sl             asleep (1), for sleeping through the night together
+//   hd             hidden (a ghost, or asleep in a tent): NPCs can't see them
+//   hs             their horse, if they have one out (horse.js Horse.pose)
+//   rd             riding it (1): sat in the saddle (sk lifts them up there)
 
 import { groundY } from './terrain.js';
 import { WEAPONS, MONSTER_WEAPONS } from './weapons.js';
 import { blobShadow, translationXZ } from './npc.js';
 import { drawBowString } from './bow.js';
 import { text, rgb } from './font.js';
+import { GLOVE_TIP } from './glove.js';
+import { transformPoint } from './character.js';
 
 const r3 = (v) => Math.round((v ?? 0) * 1000) / 1000;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -29,7 +46,9 @@ export function playerPose(p) {
     x: r3(p.x), z: r3(p.z), h: r3(p.heading), w: r3(p.walk), r: r3(p.run), p: r3(p.phase), t: r3(p.time),
     hy: r3(p.headYaw), hp: r3(-p.pitch * 0.45), a: r3(p.attack), wp: p.weapon.id, b: r3(p.blockAmt),
     ai: r3(c.aimAmt), d: r3(c.charge), f: r3(c.heat), ap: r3(p.pitch), s: c.side ?? 0, l: !!c.loaded,
-    fl: r3(p.flinch * 0.7), fa: r3(p.fall), sk: 0, g: false,
+    fl: r3(p.flinch * 0.7), fa: r3(Math.max(p.fall, p.lie ?? 0)), sk: r3(-(p.alt ?? 0) - (p.seat ?? 0) - (p.lie ?? 0) * (p.sleep?.lift ?? 0)), g: false,
+    dd: !p.alive, sl: p.sleep && (p.lie ?? 0) > 0.8 ? 1 : 0, hd: !!p.hidden, rd: p.mount ? 1 : 0,
+    ar: p.armourId ?? null, ...(p.fireDir ? { fd: p.fireDir.map(r3) } : {}),
   };
 }
 
@@ -42,6 +61,7 @@ export function npcPose(n) {
     ai: r3(c.aimAmt), d: r3(c.charge), f: r3(c.heat), ap: r3(n.aimPitch), s: c.side ?? 0, l: !!c.loaded,
     fl: r3(n.flinch), fa: r3(Math.max(n.fall, n.lying ?? 0)), sk: r3(n.sink - (n.lying ?? 0) * (n.liftY ?? 0)), g: !!n.gone,
     hl: r3(n.stats.health / n.stats.max.health), dead: !!n.dead,
+    ho: n.temper === 'hostile' ? 1 : n.temper === 'defensive' ? 2 : 0, fo: n.foe ? 1 : 0, ...(n.fireDir ? { fd: n.fireDir.map(r3) } : {}),
   };
 }
 
@@ -94,20 +114,22 @@ export class Puppet {
     const p = this.pose;
     if (!this.visible) return;
     const def = BY_ID[p.wp] ?? BY_ID.fists;
-    if (!p.fa) renderer.drawMesh(blobShadow(), translationXZ(this.x, this.z));
+    if (!p.fa && !(p.sk < -0.3)) renderer.drawMesh(blobShadow(), translationXZ(this.x, this.z));
     this.character.pose({
       walk: p.w, run: p.r, phase: p.p, time: p.t, headYaw: p.hy, headPitch: p.hp, seed: this.seed,
       flinch: p.fl, attack: p.a, weapon: def.pose, block: p.b, aim: p.ai, draw: p.d, fire: p.f,
-      aimPitch: p.ap, side: p.s, fall: p.fa,
+      aimPitch: p.ap, side: p.s, fall: p.fa, ride: p.rd ? 1 : 0,
     });
     this.character.draw(renderer, this.x, this.z, this.h, groundY(this.x, this.z) - (p.sk ?? 0));
     if (def.strung) drawBowString(renderer, this.character, { loaded: p.l, aimAmt: p.ai }, eye);
+    // Where their fire comes out (main.js draws it from the pose's `fd`).
+    this.muzzle = def.beam && this.character.joint?.held?.world ? transformPoint(this.character.joint.held.world, GLOVE_TIP) : null;
   }
 
   // The name floating over their head (after the 3D drawing, like HUD bars).
   label(renderer) {
     if (!this.visible || !this.name) return;
-    const at = project(renderer, this.x, groundY(this.x, this.z) + 2.05 * this.character.scale, this.z);
+    const at = project(renderer, this.x, groundY(this.x, this.z) - (this.pose.sk ?? 0) + 2.05 * this.character.scale, this.z);
     if (!at || at[2] > 14) return;
     text(renderer, this.name, at[0], at[1] - 8, 1, rgb(230, 220, 190), { align: 'center' });
   }

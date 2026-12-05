@@ -33,7 +33,10 @@
 //                          before seeds have none and the game makes one from the id)
 //   chars/<id>/<username>  { name, look, created, played, playTime, state }
 //   uworlds/<username>     { ids: [...] }   the worlds a user owns or is a member of
-//   wchanges/<id>          { d: { personId: day }, c: [placeId], l: ["dungeon:4"] }
+//   wchanges/<id>          { d: { personId: day }, c: [placeId], l: ["dungeon:4"],
+//                            t: { username: [x, z, angle] } (tents), w: the world's clock (seconds),
+//                            k: { style: day } the ancient lords killed,
+//                            s: clock shift over real time (old saves only) }
 //                          what players changed in the world: the land itself comes
 //                          from the seed, so this is all that needs keeping (see
 //                          src/changes.js)
@@ -60,12 +63,26 @@ const changesKey = (id) => `wchanges/${id}`;
 // The world's changes, checked (the same rules as src/changes.js load()).
 function cleanChanges(o) {
   if (!o || typeof o !== 'object') return null;
-  const out = { d: {}, c: [], l: [] };
+  const out = { d: {}, c: [], l: [], t: {} };
   if (o.d && typeof o.d === 'object') {
     for (const [k, v] of Object.entries(o.d).slice(0, 600)) if (/^\d{1,7}$/.test(k) && Number.isInteger(v) && v >= 0 && v < 1e7) out.d[k] = v;
   }
   if (Array.isArray(o.c)) out.c = [...new Set(o.c.filter((id) => Number.isInteger(id) && id >= 0 && id < 1e5))].slice(0, 500);
   if (Array.isArray(o.l)) out.l = [...new Set(o.l.filter((k) => typeof k === 'string' && /^[a-z]{1,10}:\d{1,6}$/.test(k)))].slice(0, 500);
+  // Players' tents: username -> [x, z, angle].
+  if (o.t && typeof o.t === 'object') {
+    for (const [u, t] of Object.entries(o.t).slice(0, 40)) {
+      if (USERNAME.test(u) && Array.isArray(t) && t.length === 3 && t.every((v) => typeof v === 'number' && Number.isFinite(v)) && Math.abs(t[0]) < 2100 && Math.abs(t[1]) < 2100) out.t[u] = t;
+    }
+  }
+  // The ancient lords killed (src/ancients.js): ruin style 0-2 -> game day.
+  if (o.k && typeof o.k === 'object') {
+    for (const [i, v] of Object.entries(o.k)) if (/^[0-2]$/.test(i) && Number.isInteger(v) && v >= 0 && v < 1e7) (out.k ??= {})[i] = v;
+  }
+  // The world's clock (seconds; it only runs while someone plays).
+  if (Number.isFinite(o.w) && o.w >= 0 && o.w < 1e11) out.w = Math.round(o.w);
+  // Old saves: seconds the clock was moved on over real time.
+  else if (Number.isFinite(o.s) && Math.abs(o.s) <= 1e9) out.s = Math.round(o.s);
   return out;
 }
 
@@ -123,11 +140,13 @@ function cleanLook(a) {
   return out;
 }
 
-// Where a character is: see snapshot() in src/main.js.
-function cleanState(s) {
+// Where a character is: see snapshot() in src/main.js. `inner`: their
+// dream (the save they wake up as after dying, src/main.js takeDream),
+// which is a state of its own, without a dream or map knowledge inside.
+function cleanState(s, inner = false) {
   if (!s || typeof s !== 'object') return null;
   const num = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : 0);
-  return {
+  const out = {
     x: num(s.x, -2010, 2010), z: num(s.z, -2010, 2010), yaw: num(s.yaw, -100, 100), pitch: num(s.pitch, -2, 2),
     view: VIEWS.includes(s.view) ? s.view : 'first',
     weapon: /^[a-z0-9_-]{1,16}$/.test(s.weapon ?? '') ? s.weapon : 'sword',
@@ -138,13 +157,39 @@ function cleanState(s) {
       : null,
     bag: cleanBag(s.bag),
     know: cleanKnow(s.know),
+    // Their horse (see src/horse.js): where it stands, its coat, waiting or not.
+    horse: s.horse && typeof s.horse === 'object'
+      ? { x: num(s.horse.x, -2100, 2100), z: num(s.horse.z, -2100, 2100), h: num(s.horse.h, -10, 10), c: Math.round(num(s.horse.c, 0, 9)), w: !!s.horse.w }
+      : null,
   };
+  const pair = (a, n) => Array.isArray(a) && a.length === n && a.every((v) => typeof v === 'number' && Number.isFinite(v));
+  if (inner) {
+    delete out.know;
+    // Their tent as it was (pitched [x, z, heading], or null: packed).
+    if (s.tent === null) out.tent = null;
+    else if (pair(s.tent, 3)) out.tent = s.tent.map((v) => num(v, -2100, 2100));
+    return out;
+  }
+  // Their map waypoint, and their dream.
+  if (pair(s.wp, 2)) out.wp = s.wp.map((v) => num(v, -2100, 2100));
+  const dream = cleanState(s.dream, true);
+  if (dream) out.dream = dream;
+  return out;
 }
 
-// What they carry (see src/items.js): { c: coins, i: { item: count } }.
+// What they carry (see src/items.js): { c: coins, i: { item: count },
+// g: arms and armour (src/gear.js) { l: [[id, wear], ...], h: in hand, o: worn } }.
 function cleanBag(b) {
   if (!b || typeof b !== 'object') return null;
   const out = { c: Math.max(0, Math.min(99999, Math.floor(Number(b.c) || 0))), i: {} };
+  if (b.g && typeof b.g === 'object' && Array.isArray(b.g.l)) {
+    const idx = (k) => (Number.isInteger(k) && k >= -1 && k < 12 ? k : -1);
+    out.g = {
+      l: b.g.l.slice(0, 12).filter((x) => Array.isArray(x) && /^[a-zA-Z]{1,16}$/.test(x[0]) && typeof x[1] === 'number' && Number.isFinite(x[1]))
+        .map(([id, d]) => [id, Math.round(Math.max(0, Math.min(1000, d)) * 10) / 10]),
+      h: idx(b.g.h), o: idx(b.g.o),
+    };
+  }
   if (b.i && typeof b.i === 'object') {
     for (const [k, v] of Object.entries(b.i).slice(0, 60)) {
       if (/^[a-z]{1,12}(:[0-9]{1,2})?$/.test(k) && Number.isInteger(v) && v > 0) out.i[k] = Math.min(999, v);
@@ -159,7 +204,9 @@ function cleanKnow(k) {
   if (!k || typeof k !== 'object') return null;
   const e = typeof k.e === 'string' && k.e.length <= 3000 && /^[A-Za-z0-9+/=]*$/.test(k.e) ? k.e : '';
   const p = Array.isArray(k.p) ? k.p.slice(0, 400).filter((x) => Array.isArray(x) && Number.isInteger(x[0]) && x[0] >= 0 && x[0] < 1000 && (x[1] === 1 || x[1] === 2)).map((x) => [x[0], x[1]]) : [];
-  return { e, p };
+  // The ancient tongues they can read (src/ancients.js): 0-2.
+  const t = Array.isArray(k.t) ? [...new Set(k.t.filter((i) => i === 0 || i === 1 || i === 2))] : [];
+  return t.length ? { e, p, t } : { e, p };
 }
 
 const charView = (c) => c && { name: c.name, look: c.look, created: c.created, played: c.played, playTime: c.playTime ?? 0, state: c.state ?? null };

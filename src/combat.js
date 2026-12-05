@@ -80,12 +80,35 @@ export class Stats {
   }
 }
 
+// Who can hurt whom (Saud's rule). Everyone is on one of these sides:
+// 'player' (you and the other players), or an NPC's temper 'weak',
+// 'defensive' or 'hostile' (monsters are hostile too).
+//   hostile    hurt players, weak and defensive NPCs; never each other.
+//   player     hurt hostile NPCs only.
+//   defensive  hurt hostile NPCs only (so they and players never hurt
+//              each other).
+//   weak       never fight; if one ever did, hostiles only.
+// Players against players is left to the RemoteBody (PvP is off there).
+// A blow nobody owns (`by` null, e.g. one the host already worked out)
+// always lands. Blows, arrows and flames all go through this; arrows and
+// fire pass straight through someone their owner can't hurt.
+export function sideOf(body) {
+  return body.isPlayer ? 'player' : body.temper ?? 'hostile';
+}
+export function canHurt(by, target) {
+  if (!by || !target || by === target) return true;
+  const a = sideOf(by), b = sideOf(target);
+  if (a === 'hostile') return b !== 'hostile';
+  if (a === 'player' && b === 'player') return true;
+  return b === 'hostile';
+}
+
 // A blow lands on `target`. `hit`: { amount, dx, dz, by, kind } where
 // (dx, dz) is the unit direction the blow travels (from attacker towards
 // target), `by` who struck it, `kind` 'melee' | 'arrow' | 'flame'.
 // Returns the damage actually taken.
 export function strike(target, hit) {
-  if (!target.alive) return 0;
+  if (!target.alive || !canHurt(hit.by, target)) return 0;
   // Another player, in a world we run (see RemoteBody in main.js): their
   // own browser works out the block and the damage.
   if (target.remote) return target.remote(hit);
@@ -108,6 +131,13 @@ export function strike(target, hit) {
       }
     }
   }
+  // Armour takes its share off what gets through (gear.js; NPCs' from
+  // what they wear, npc.js). Every hit wears it a little.
+  const cut = target.armourCut ?? 0;
+  if (cut > 0 && amount > 0) {
+    target.onArmourHit?.(amount);
+    amount *= 1 - cut;
+  }
   s.health = Math.max(0, s.health - amount);
   s.idle.health = 0;
   target.onHit({ ...hit, amount, blocked, broke });
@@ -115,17 +145,20 @@ export function strike(target, hit) {
 }
 
 // The frame a melee swing (or punch) connects: everyone else in a wedge in
-// front of the attacker, within reach, gets hit.
+// front of the attacker, within reach, gets hit. Returns how many it hit.
 export function meleeStrike(attacker, bodies) {
   const { reach, arc, damage } = attacker.weapon;
+  let hits = 0;
   for (const b of bodies) {
-    if (b === attacker || !b.alive) continue;
+    if (b === attacker || !b.alive || !canHurt(attacker, b)) continue;
     const dx = b.x - attacker.x, dz = b.z - attacker.z, d = Math.hypot(dx, dz);
     if (d >= reach || d < 1e-6) continue;
     const off = Math.atan2(dx, dz) - attacker.heading;
     if (Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) >= arc) continue;
     strike(b, { amount: damage * attacker.power, dx: dx / d, dz: dz / d, by: attacker, kind: 'melee' });
+    hits++;
   }
+  return hits;
 }
 
 // Arrow damage grows with how far the bow was drawn (power 0..1).

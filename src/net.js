@@ -23,10 +23,23 @@
 //   host -> joiner   { t: 'welcome' }          you're in
 //                    { t: 'kick', ended }      the host left
 //                    { t: 'world', players, npcs, wp }  everyone else's pose; each
-//                                                   player is { id, name, s (pose), k (look) };
+//                                                   player is { id, name, u (username), s (pose), k (look) };
 //                                                   wp: everyone is paused, so the world is
 //                    { t: 'hit', amount, dx, dz, kind }  something in the world hit you
+//                    { t: 'gift', l: { items, coins } }  what you got off something
+//                                              you killed in the host's world
+//                   (the world message also carries `af`: an ancient lord's fight, ancients.js)
 //   both ways        { t: 'hb' }               "still here", every second
+//                    { t: 'cmd', cmd, to, by } an admin's command (main.js): the host
+//                                              passes on one for a guest, stamping `by`
+//                                              with who sent it; whoever it's for checks
+//                                              with the server that `by` is an admin
+//   both ways        { t: 'shot', a: [nock, vel] }  an arrow loosed, for show (the
+//                                              host passes a guest's on to the rest)
+//   joiner -> host   { t: 'act', a }           I hit an NPC / woke an ancient lord
+//                                              (Guest.sendAct)
+//   joiner -> host   { t: 'wc', c }            something I changed in the world; the
+//                                              host stamps tent changes with my username
 //
 // Staying connected: both sides send 'hb' every second from a timer (it
 // keeps going while the game itself is paused), and each side counts the
@@ -155,7 +168,10 @@ export class Host {
       try { m = JSON.parse(e.data); } catch { return; }
       g.heard = performance.now();
       if (m.t === 'me' && g.state === 'in') g.pose = m.s;
-      else if (m.t === 'wc' && g.state === 'in') this.on.worldChange?.(m.c);
+      else if (m.t === 'wc' && g.state === 'in') this.on.worldChange?.(m.c, g.id);
+      else if (m.t === 'cmd' && g.state === 'in') this.on.command?.({ ...m, by: g.id });
+      else if (m.t === 'act' && g.state === 'in') this.on.act?.(m.a, g);
+      else if (m.t === 'shot' && g.state === 'in') { this.on.shot?.(m.a); this.shot(m.a, g.num); }
     };
     g.ch.onclose = () => this.drop(g);
     pc.onicecandidate = (e) => { if (e.candidate) this.lobby.send(g.id, { t: 'ice', c: e.candidate.toJSON() }); };
@@ -183,11 +199,11 @@ export class Host {
   // Send each joined guest everyone else: the host, the other guests, NPCs,
   // and whether the whole world is paused.
   // `env` is the sky (time of day and weather, see sky.js).
-  broadcast(hostPose, npcs, wp, env) {
-    const all = [{ id: 0, name: this.name, s: hostPose, k: this.look }, ...this.players.map((g) => ({ id: g.num, name: g.name, s: g.pose, k: g.look }))];
+  broadcast(hostPose, npcs, wp, env, extra = null) {
+    const all = [{ id: 0, name: this.name, u: this.lobby.id, s: hostPose, k: this.look }, ...this.players.map((g) => ({ id: g.num, name: g.name, u: g.id, s: g.pose, k: g.look }))];
     for (const g of this.players) {
       // `npcs` may be a function of the guest (only those near them).
-      send(g.ch, { t: 'world', players: all.filter((p) => p.id !== g.num && p.s), npcs: typeof npcs === 'function' ? npcs(g) : npcs, wp: !!wp, env });
+      send(g.ch, { t: 'world', players: all.filter((p) => p.id !== g.num && p.s), npcs: typeof npcs === 'function' ? npcs(g) : npcs, wp: !!wp, env, ...extra });
     }
   }
 
@@ -200,10 +216,34 @@ export class Host {
   // Is every guest in their pause menu?
   get allPaused() { return this.players.every((g) => g.pose?.pz); }
 
+  // Is every guest asleep?
+  get allAsleep() { return this.players.every((g) => g.pose?.sl); }
+
+  // Pass an admin's command on to the guest with username `to`. False if
+  // they aren't here.
+  command(to, m) {
+    const g = this.players.find((x) => x.id === to);
+    if (g) send(g.ch, { t: 'cmd', cmd: m.cmd, to, by: m.by });
+    return !!g;
+  }
+
   // Guest number `num` was hit by something in our world: tell them.
   hit(num, h) {
     const g = this.players.find((x) => x.num === num);
     if (g) send(g.ch, { t: 'hit', amount: h.amount, dx: h.dx, dz: h.dz, kind: h.kind });
+  }
+
+  // An arrow loosed in the world (by us, an NPC, or guest `except`), so
+  // everyone sees it fly: [nock, velocity].
+  shot(a, except = -1) {
+    for (const g of this.players) if (g.num !== except) send(g.ch, { t: 'shot', a });
+  }
+
+  // Hand guest number `num` what they got off something they killed in
+  // our world (main.js).
+  gift(num, l) {
+    const g = this.players.find((x) => x.num === num);
+    if (g) send(g.ch, { t: 'gift', l });
   }
 
   // Leaving: tell everyone, so one of them takes over.
@@ -303,9 +343,29 @@ export class Guest {
     else if (m.t === 'world' && this.state === 'in') this.on.world(m);
     else if (m.t === 'hit' && this.state === 'in') this.on.hit(m);
     else if (m.t === 'wc' && this.state === 'in') this.on.changes?.(m.c);
+    else if (m.t === 'cmd' && this.state === 'in') this.on.command?.(m);
+    else if (m.t === 'gift' && this.state === 'in') this.on.gift?.(m.l);
+    else if (m.t === 'shot' && this.state === 'in') this.on.shot?.(m.a);
+  }
+
+  // An admin's command for someone else in the world (the host passes it on).
+  sendCommand(cmd, to) {
+    if (this.state === 'in') send(this.ch, { t: 'cmd', cmd, to });
   }
 
   // Something we changed in the host's world (changes.js apply()).
+  // Something we did to the host's world: { k: 'hit', i: npc id, amount,
+  // dx, dz, kind } (we hit one of its NPCs), { k: 'summon', i } (woke an
+  // ancient lord, ancients.js).
+  sendAct(a) {
+    if (this.state === 'in') send(this.ch, { t: 'act', a });
+  }
+
+  // An arrow we loosed (the host shows it and passes it on).
+  sendShot(a) {
+    if (this.state === 'in') send(this.ch, { t: 'shot', a });
+  }
+
   sendChange(c) {
     if (this.state === 'in') send(this.ch, { t: 'wc', c });
   }
