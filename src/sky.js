@@ -8,8 +8,17 @@
 // changes.js and main.js), so time stands still while nobody plays. When
 // playing together the host's clock and sky are sent to everyone else.
 //
-// Weather is `rain` and `storm`, each 0..1, easing towards what the
-// schedule says (so rain sets in and clears up over half a minute or so):
+// Weather belongs to places: the world is split into a 4 x 4 grid of
+// weather regions (about 1 km square each), and each region has its own
+// seeded schedule, changing at its own times. Near a border the regions on
+// either side blend (over about 400 m), so walking from a dry region into
+// a wet one the rain thickens, the fog closes in and the sky darkens bit by
+// bit. Everything is worked out from the seed and the clock alone, so
+// every player (host or guest) sees the same weather in the same place.
+//
+// `rain` and `storm` (each 0..1) are the weather where the player is now
+// (see at()); weatherAt(x, z) is the weather anywhere. In each region it
+// eases from one slot's weather to the next over half a minute or so:
 //   clear   rain 0, storm 0
 //   rain    rain 1, storm 0: grey sky, closer fog, rain streaks
 //   storm   rain 1, storm 1: dark sky, heavy slanting rain, lightning
@@ -19,9 +28,15 @@
 // Sound (made here in code, like everything else): rain hiss and thunder.
 // Browsers only allow sound after a click or key press, so it starts then.
 
+import { WORLD_HALF } from './terrain.js';
+
 export const DAY = 24 * 60;          // seconds in a game day
 const SLOT = 5 * 60;                 // seconds between weather changes
 export const WEATHERS = ['clear', 'rain', 'storm'];
+export const GRID = 4;               // weather regions along each side of the world
+const CELL = (2 * WORLD_HALF) / GRID; // metres across a weather region
+const BLEND = 0.2;                   // how far either side of a border it blends (of a region: ~200 m)
+const LOCAL = 1 / 8;                 // how fast the weather round you follows the place (per second)
 const EASE = 1 / 35;                 // weather change per second (about 35 s from clear to rain)
 
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -54,7 +69,9 @@ export class Sky {
     this.tod = 0.35;      // time of day 0..1: 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset
     this.rain = 0;
     this.storm = 0;
-    this.forced = null;   // a weather picked with the [5] key, or null for the schedule
+    this.forced = Array(GRID * GRID).fill(null); // weather picked with [5] for a region, or null for its schedule
+    this.regions = [];    // [rain, storm] of each region now
+    this.x = 0; this.z = 0; // where the player is (the weather round them is `rain` and `storm`)
     this.now = 0;         // the world's clock in seconds (day = now / DAY); kept in the world's changes
     this.flashes = 0;     // lightning strikes so far (sent to guests so they flash too)
     this.flash = 0;       // brightness of the current flash, 0..1
@@ -77,48 +94,99 @@ export class Sky {
   // The game clock in seconds.
   clock() { return this.now; }
 
-  // What the schedule says for the clock time `t`.
-  scheduled(t) {
-    const r = h1(Math.floor(t / SLOT), this.seed + 77);
+  // What region k's schedule says for its slot `s`.
+  scheduled(k, s) {
+    const r = h1(s, this.seed + 77 + k * 7919);
     return r < 0.5 ? 'clear' : r < 0.82 ? 'rain' : 'storm';
   }
 
-  get weather() { return this.forced ?? this.scheduled(this.clock()); }
+  // Each region's [rain, storm] at clock time t: its slots start at their
+  // own times, and it eases from the last slot's weather into this one's.
+  updateRegions(t) {
+    const val = (w) => [w === 'clear' ? 0 : 1, w === 'storm' ? 1 : 0];
+    for (let k = 0; k < GRID * GRID; k++) {
+      if (this.forced[k]) { this.regions[k] = val(this.forced[k]); continue; }
+      const u = t + h1(k, this.seed + 91) * SLOT, s = Math.floor(u / SLOT);
+      const a = val(this.scheduled(k, s - 1)), b = val(this.scheduled(k, s));
+      const e = Math.min(1, (u - s * SLOT) * EASE);
+      this.regions[k] = [lerp(a[0], b[0], e), lerp(a[1], b[1], e)];
+    }
+  }
 
-  // Hosting or alone: move the clock on by dt (unless `run` is false: the
-  // world is paused) and the sky along with it.
+  // Which region (column, row) is (x, z) in?
+  regionOf(x, z) {
+    const c = (v) => Math.max(0, Math.min(GRID - 1, Math.floor((v + WORLD_HALF) / CELL)));
+    return [c(x), c(z)];
+  }
+
+  // The weather at (x, z): [rain, storm], blended between the regions
+  // round it near their borders.
+  weatherAt(x, z) {
+    if (!this.regions.length) this.updateRegions(this.clock());
+    const axis = (v) => {
+      const u = (v + WORLD_HALF) / CELL - 0.5, i = Math.floor(u);
+      const c = (n) => Math.max(0, Math.min(GRID - 1, n));
+      return [c(i), c(i + 1), smooth(0.5 - BLEND, 0.5 + BLEND, u - i)];
+    };
+    const [x0, x1, fx] = axis(x), [z0, z1, fz] = axis(z);
+    const R = this.regions, g = (i, j) => R[j * GRID + i];
+    const a = g(x0, z0), b = g(x1, z0), c = g(x0, z1), d = g(x1, z1);
+    return [0, 1].map((n) => lerp(lerp(a[n], b[n], fx), lerp(c[n], d[n], fx), fz));
+  }
+
+  // Where the player is (each frame, before tick()).
+  at(x, z) { if (Number.isFinite(x) && Number.isFinite(z)) { this.x = x; this.z = z; } }
+
+  // What [5] has set for the region round the player (or null: its own).
+  get forcedHere() { const [i, j] = this.regionOf(this.x, this.z); return this.forced[j * GRID + i]; }
+  set forcedHere(w) { const [i, j] = this.regionOf(this.x, this.z); this.forced[j * GRID + i] = w; }
+
+  // Move the clock on by dt (unless `run` is false: the world is paused)
+  // and the sky along with it. Everyone does this (a guest's clock is set
+  // again from the host's each time it arrives, see set()).
   tick(dt, run = true) {
     if (run) this.now += dt;
     const t = this.clock();
-    this.tod = (t / DAY) % 1;
-    const w = this.weather;
-    const rain = w === 'clear' ? 0 : 1, storm = w === 'storm' ? 1 : 0;
+    this.tod = ((t / DAY) % 1 + 1) % 1;
+    this.updateRegions(t);
+    const [rain, storm] = this.weatherAt(this.x, this.z);
     if (this.fresh) { this.rain = rain; this.storm = storm; this.fresh = false; }
-    // Picked with [5]: change over about 8 s instead, so it's quick to try.
-    const step = EASE * dt * (this.forced ? 4 : 1);
+    // The place already changes gradually; this only smooths jumps (waking
+    // somewhere else, [5]), over about 8 s.
+    const step = LOCAL * dt;
     this.rain += Math.max(-step, Math.min(step, rain - this.rain));
     this.storm += Math.max(-step, Math.min(step, storm - this.storm));
     // Lightning, every 6 s or so in a full storm.
     if (this.storm > 0.6 && Math.random() < dt * this.storm / 6) this.strike();
+    // A storm in the next region: far thunder now and then, no flash.
+    else if (this.storm < 0.4 && Math.random() < dt / 9 && this.nearStorm() > 0.6) this.audio.thunder(1 + Math.random() * 3, 0.12 + Math.random() * 0.12);
     this.animate(dt);
   }
 
-  // A guest: the host's sky ({ d, r, s, f }; see env()).
+  // The worst storm about 700 m away, in any of 8 directions.
+  nearStorm() {
+    let s = 0;
+    for (let i = 0; i < 8; i++) s = Math.max(s, this.weatherAt(this.x + Math.cos(i * Math.PI / 4) * 700, this.z + Math.sin(i * Math.PI / 4) * 700)[1]);
+    return s;
+  }
+
+  // A guest: the host's clock and any weather picked with [5] ({ d, w, fw };
+  // see env()). The weather itself comes from the seed and the clock.
   set(env) {
     const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
     this.tod = ((n(env.d) % 1) + 1) % 1;
-    this.rain = Math.max(0, Math.min(1, n(env.r)));
-    this.storm = Math.max(0, Math.min(1, n(env.s)));
     if (Number.isFinite(env.w)) this.now = env.w;
-    const f = n(env.f);
-    if (this.synced && f > this.flashes) this.strike();
-    this.flashes = f;
+    const fw = typeof env.fw === 'string' ? env.fw : '';
+    for (let k = 0; k < GRID * GRID; k++) this.forced[k] = { c: 'clear', r: 'rain', s: 'storm' }[fw[k]] ?? null;
+    if (!this.synced) this.fresh = true;
     this.synced = true;
   }
 
-  // The sky in a few numbers, for the host to send.
+  // The sky in a few numbers, for the host to send: the time of day, the
+  // clock, and any region's weather picked with [5] ('-' for none).
   env() {
-    return { d: Math.round(this.tod * 1e5) / 1e5, r: Math.round(this.rain * 1e3) / 1e3, s: Math.round(this.storm * 1e3) / 1e3, f: this.flashes, w: Math.round(this.now * 10) / 10 };
+    const fw = this.forced.some(Boolean) ? this.forced.map((w) => (w ? w[0] : '-')).join('') : undefined;
+    return { d: Math.round(this.tod * 1e5) / 1e5, w: Math.round(this.now * 10) / 10, fw };
   }
 
   strike() {
