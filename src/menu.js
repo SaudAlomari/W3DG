@@ -636,10 +636,12 @@ export class Menu {
         const toggle = () => setSetting({ touch: !touch });
         const margin = (key) => (d) => setSetting({ [key]: (settings[key] + d * MARGIN_STEP + MARGIN_MAX + MARGIN_STEP) % (MARGIN_MAX + MARGIN_STEP) });
         const right = margin('right'), bottom = margin('bottom');
+        const vol = (d) => setSetting({ sound: (settings.sound + d * 10 + 110) % 110 });
         list([
           { label: 'SHOW TOUCH CONTROLS', check: touch, change: toggle, act: toggle },
           { label: 'BUTTONS FROM RIGHT', detail: `< ${settings.right} >`, change: right, act: () => right(1) },
           { label: 'BUTTONS FROM BOTTOM', detail: `< ${settings.bottom} >`, change: bottom, act: () => bottom(1) },
+          { label: 'SOUND VOLUME', detail: `< ${settings.sound} >`, change: vol, act: () => vol(1) },
           { label: 'RESET', act: () => setSetting({ ...DEFAULTS }) },
           { label: 'BACK', act: () => this.back() },
         ], 70, 220, 13);

@@ -6,9 +6,10 @@
 //   right    px between the right edge of the screen and the right-hand
 //            touch buttons
 //   bottom   px between the bottom of the screen and those buttons
+//   sound    volume of the game's sounds, 0..100 (sound.js)
 
 const KEY = 'w3dg.settings';
-export const DEFAULTS = { touch: null, right: 25, bottom: 25 };
+export const DEFAULTS = { touch: null, right: 25, bottom: 25, sound: 80 };
 export const MARGIN_MAX = 200, MARGIN_STEP = 5;
 
 function read() {
@@ -19,6 +20,7 @@ function read() {
       touch: typeof s.touch === 'boolean' ? s.touch : null,
       right: margin(s.right, DEFAULTS.right),
       bottom: margin(s.bottom, DEFAULTS.bottom),
+      sound: Number.isFinite(s.sound) ? Math.max(0, Math.min(100, Math.round(s.sound / 10) * 10)) : DEFAULTS.sound,
     };
   } catch {
     return { ...DEFAULTS };

@@ -12,7 +12,7 @@
 import './cursor.js'; // hides the pointer while a gamepad is used
 import { Renderer } from './renderer.js';
 import { perspective, lookAt, identity } from './math.js';
-import { World, setWorld, groundY, seedFromId, WORLD_HALF } from './terrain.js';
+import { World, setWorld, groundY, seedFromId, WORLD_HALF, BIOMES } from './terrain.js';
 import { Sky, WEATHERS, DAY } from './sky.js';
 import { isFree } from './collide.js';
 import { Player } from './player.js';
@@ -51,6 +51,8 @@ import { text as drawText, rgb } from './font.js';
 import { Horse, HorsePuppet } from './horse.js';
 import { drawTent, tentCollider, tentDoor } from './tent.js';
 import { drawCompass } from './compass.js';
+import { sfx, listen } from './sound.js';
+import { Ambience } from './ambience.js';
 
 const canvas = document.getElementById('screen');
 const renderer = new Renderer(canvas);
@@ -1812,6 +1814,78 @@ function reticle({ close, full, hot }) {
 // world's. A guest sees the world's as puppets instead.
 const castHere = () => (isGuest() ? [] : pocket ? pocket.npcs : npcs);
 
+// --- Sound (sound.js, ambience.js) ---------------------------------------
+//
+// Everyone near you in one plain shape, so their steps, swings, fire and
+// falls can be heard: you, the NPCs and monsters (or, as a guest, the
+// host's NPCs as puppets), the other players, and the horses.
+
+const ambience = new Ambience();
+const CREATURE = { wolf: 1, spider: 1, watcher: 1 };
+const kindOf = (character) => (CREATURE[character?.kind] ? character.kind : 'human');
+function fromPose(id, p, pp, remote) {
+  const ch = pp.character;
+  return {
+    id, kind: kindOf(ch), x: pp.x, y: groundY(pp.x, pp.z) - (p.sk ?? 0), z: pp.z, size: ch?.scale ?? 1,
+    walk: p.w ?? 0, run: p.r ?? 0, phase: p.p ?? 0, attack: p.a ?? -1, wp: p.wp, heat: p.f ?? 0, draw: p.d ?? 0,
+    fall: p.fa ?? 0, flinch: p.fl ?? 0, air: !!p.rd || (p.sk ?? 0) < -0.3 || !!p.hd, remote,
+  };
+}
+function fromHorse(id, h) {
+  return { id, kind: 'horse', x: h.x, y: groundY(h.x, h.z), z: h.z, size: 1.4, walk: h.walk ?? 0, run: h.run ?? 0, phase: h.phase ?? 0, attack: -1, heat: 0, draw: 0, fall: 0 };
+}
+function hearable() {
+  const list = [];
+  const pl = player, c = pl.control;
+  list.push({
+    id: 'me', kind: 'human', x: pl.x, y: groundY(pl.x, pl.z), z: pl.z, size: 1, walk: pl.walk, run: pl.run, phase: pl.phase,
+    attack: pl.attack ?? -1, wp: pl.weapon.id, heat: c.heat ?? 0, draw: c.charge ?? 0, fall: Math.max(pl.fall ?? 0, pl.lie ?? 0),
+    air: !!pl.mount || (pl.alt ?? 0) > 0.3 || !!pl.sleep,
+  });
+  if (isGuest()) for (const [id, pp] of npcPuppets) { if (pp.visible) list.push(fromPose('n' + id, pp.pose, pp, true)); }
+  else {
+    for (const n of castHere()) {
+      if (n.gone || Math.abs(n.x - pl.x) > 40 || Math.abs(n.z - pl.z) > 40) continue;
+      const nc = n.control;
+      list.push({
+        id: n, kind: kindOf(n.character), x: n.x, y: groundY(n.x, n.z) - (n.sink ?? 0), z: n.z, size: n.character?.scale ?? 1,
+        walk: n.dead ? 0 : n.walk, run: n.run, phase: n.phase, attack: n.attack ?? -1, wp: n.weapon?.id, heat: nc?.heat ?? 0,
+        draw: nc?.charge ?? 0, fall: Math.max(n.fall ?? 0, n.lying ?? 0), air: (n.sink ?? 0) < -0.3 || !!n.lying,
+      });
+    }
+  }
+  for (const [id, pp] of others) if (pp.visible) list.push(fromPose('p' + id, pp.pose, pp, true));
+  if (!pocket) {
+    if (horse) list.push(fromHorse('myhorse', horse));
+    for (const [id, h] of horsePuppets) if (h.p) list.push({ ...fromHorse('h' + id, h.p), x: h.x, z: h.z });
+  }
+  return list;
+}
+// What the ground is at (x, z), for footsteps.
+function groundKind(x, z) {
+  if (pocket) return pocket.dark ? 'stone' : 'gravel';
+  const y = groundY(x, z), w = scene.waterAt?.(x, z) ?? 0;
+  if (y < w - 0.05) return 'water';
+  if (land.ceilings?.some((c) => underCeiling(c, x, z))) return 'wood';
+  const m = scene.map;
+  if (m?.onBridge(x, z)) return 'wood';
+  const road = m?.roadAt(x, z), site = m?.siteAt(x, z);
+  const inTown = site && site.d < site.place.r;
+  if (road && road.d < road.w / 2 + 0.4) return inTown && site.place.kind === 'city' ? 'stone' : 'dirt';
+  if (inTown) return site.place.kind === 'city' ? 'stone' : site.place.kind === 'village' ? 'dirt' : 'stone';
+  const b = BIOMES[scene.biomeAt(x, z)];
+  return b === 'marsh' ? 'mud' : b === 'forest' ? 'leaves' : b === 'highlands' ? 'gravel' : 'grass';
+}
+function soundFrame(dt, eye, f) {
+  listen(eye, f);
+  if (!paused) sfx.track(hearable(), groundKind, dt);
+  ambience.update(dt, {
+    x: player.x, z: player.z, land: pocket ? null : scene, pocket: pocket ? (pocket.dark ? 'dungeon' : 'isle') : null,
+    indoors: !pocket && indoors(), hour: sky.hour, rain: sky.rain, storm: sky.storm,
+    quiet: paused || (player.sleep && (player.lie ?? 0) > 0.8),
+  });
+}
+
 let time = 0, last = performance.now(), frames = 0, fpsTimer = 0, fps = 0;
 
 function frame(now) {
@@ -1831,7 +1905,7 @@ function frame(now) {
   touch.update(mode === 'game' && !menu.active, mode === 'game' && menu.page === 'settings', gameMenu.open || talk.open);
   useTarget = findUse();
   touch.setUse?.(useTarget && !gameMenu.open && !talk.open ? (player.mount ? 'USE' : useTarget.label.split(' ')[0]) : null);
-  if (mode === 'title') { titleFrame(dt); return; }
+  if (mode === 'title') { ambience.update(dt, { quiet: true, hour: 12 }); titleFrame(dt); return; }
   // With others in the world it doesn't stop for a menu (you just stand
   // there, open to attack) until everyone is in the menu.
   paused = testPause || everyonePaused();
@@ -2002,6 +2076,7 @@ function frame(now) {
   if (!menu.active) gameMenu.draw(renderer, scene, pocket && pocketBack ? Object.assign(Object.create(player), pocketBack) : player, dt, { pad: gamepad.connected, touch: touch.wanted, info: bagInfo });
   if (control.reticle && player.alive && !paused && !gameMenu.open) reticle(control.reticle);
   menu.draw(renderer);
+  soundFrame(dt, eye, f);
   finish(dt);
 }
 
