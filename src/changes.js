@@ -8,6 +8,9 @@
 //   looted    "kind:id" -> 1: a hoard or chest emptied (dungeon:4, isle:1).
 //   tents     username -> [x, z, angle]: a player's tent, pitched there
 //             (one each; packed up again, it's gone from here).
+//   lords     ruin style (0-2) -> game day its ancient lord was killed
+//             (ancients.js). Shared by everyone in the world, for good:
+//             once all three are dead, the Supreme Lord comes (later).
 //   clock     the world's clock in seconds (sky.js): it only runs while
 //             someone is in the world, so it's kept here and carries on
 //             from where it was left. Saves from before this kept `s`, a
@@ -29,6 +32,7 @@ export class Changes {
     this.cleansed = {};
     this.looted = {};
     this.tents = {};
+    this.lords = {};
     this.clock = null;      // null: not known (a world never saved, or an old save)
     this.oldShift = null;   // an old save's shift over real time
     this.loaded = false;    // main.js: the saved changes have arrived (until then nothing is saved)
@@ -49,6 +53,10 @@ export class Changes {
     }
     this.touch();
   }
+
+  killLord(i, day) { if ([0, 1, 2].includes(i) && this.lords[i] === undefined) { this.lords[i] = Math.max(0, day | 0); this.touch(); } }
+  isLordDead(i) { return this.lords[i] !== undefined; }
+  get lordsDead() { return Object.keys(this.lords).length; }
 
   cleanse(placeId) { if (!this.cleansed[placeId]) { this.cleansed[placeId] = 1; this.touch(); } }
   isCleansed(placeId) { return !!this.cleansed[placeId]; }
@@ -76,11 +84,11 @@ export class Changes {
     for (const k of Object.keys(this.dead)) if (day - this.dead[k] > keep) { delete this.dead[k]; this.dirty = true; }
   }
 
-  save() { return { d: this.dead, c: Object.keys(this.cleansed).map(Number), l: Object.keys(this.looted), t: this.tents, ...(this.clock !== null ? { w: Math.round(this.clock) } : {}) }; }
+  save() { return { d: this.dead, c: Object.keys(this.cleansed).map(Number), l: Object.keys(this.looted), t: this.tents, ...(Object.keys(this.lords).length ? { k: { ...this.lords } } : {}), ...(this.clock !== null ? { w: Math.round(this.clock) } : {}) }; }
 
   // From a save or the network: checked, since it came from outside.
   load(o) {
-    this.dead = {}; this.cleansed = {}; this.looted = {}; this.tents = {}; this.clock = null; this.oldShift = null;
+    this.dead = {}; this.cleansed = {}; this.looted = {}; this.tents = {}; this.lords = {}; this.clock = null; this.oldShift = null;
     if (!o || typeof o !== 'object') { this.version++; return; }
     if (o.d && typeof o.d === 'object') {
       for (const [k, v] of Object.entries(o.d).slice(0, MAX_DEAD)) if (/^\d{1,7}$/.test(k) && Number.isInteger(v) && v >= 0) this.dead[k] = v;
@@ -90,12 +98,13 @@ export class Changes {
     if (o.t && typeof o.t === 'object') {
       for (const [u, t] of Object.entries(o.t).slice(0, MAX_TENTS)) if (USER.test(u) && okTent(t)) this.tents[u] = t;
     }
+    if (o.k && typeof o.k === 'object') for (const [i, v] of Object.entries(o.k)) if (/^[0-2]$/.test(i) && Number.isInteger(v) && v >= 0 && v < 1e7) this.lords[i] = v;
     if (Number.isFinite(o.w) && o.w >= 0 && o.w < 1e11) this.clock = o.w;
     else this.oldShift = Number.isFinite(o.s) && Math.abs(o.s) <= 1e9 ? o.s : 0;
     this.version++;
   }
 
-  // One change from a guest: { t: 'kill'|'cleanse'|'loot'|'tent', ... }.
+  // One change from a guest: { t: 'kill'|'cleanse'|'loot'|'tent'|'lord', ... }.
   // A tent change carries `u`, who it belongs to: the host fills that in
   // from who sent it (see main.js), so nobody can move someone else's.
   apply(c, day) {
@@ -103,6 +112,7 @@ export class Changes {
     if (c.t === 'cleanse' && Number.isInteger(c.id)) this.cleanse(c.id);
     else if (c.t === 'loot' && typeof c.key === 'string' && /^[a-z]{1,10}:\d{1,6}$/.test(c.key)) this.loot(c.key);
     else if (c.t === 'kill' && Number.isInteger(c.id)) this.kill(c.id, day);
+    else if (c.t === 'lord' && Number.isInteger(c.i)) this.killLord(c.i, day);
     else if (c.t === 'tent') this.tent(c.u, c.at ? [c.at[0], c.at[1], c.at[2]] : null);
   }
 }

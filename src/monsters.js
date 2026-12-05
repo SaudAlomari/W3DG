@@ -31,7 +31,26 @@ export const KINDS = {
   skeleton: { name: 'SKELETON', health: 55, power: 0.7, weapon: (r) => (r < 0.45 ? 'sword' : r < 0.65 ? 'bow' : 'claws'), loot: [['bone', 0.6]], coins: [0, 4] },
   // The dead lord at the bottom of a dungeon.
   lord: { name: 'THE DEAD LORD', health: 320, power: 1.1, scale: 1.35, weapon: () => 'sword', loot: [['relic', 1]], coins: [20, 40] },
+  // The ancient lords (ancients.js): what they leave is handed to everyone
+  // inside the wall when they fall, not dropped.
+  hollowking: { name: 'THE HOLLOW KING', health: 900, power: 1, scale: 1.9, weapon: () => 'greatblade', loot: [] },
+  ashprophet: { name: 'THE ASH PROPHET', health: 750, power: 1, scale: 1.8, weapon: () => 'ashfire', loot: [] },
+  webmother: { name: 'THE MOTHER OF WEBS', health: 1000, power: 1, scale: 2.7, weapon: () => 'webfangs', loot: [] },
 };
+export const LORD_KINDS = ['hollowking', 'ashprophet', 'webmother'];
+
+// An ancient lord's look (the Mother of Webs is a beast, see makeBody).
+function lordLook(kind, seed) {
+  const king = kind === 'hollowking';
+  return {
+    seed, outfit: king ? 'soldier' : 'peasant', skin: king ? [200, 190, 165] : [138, 128, 120],
+    hair: [30, 28, 28], eyes: [20, 20, 20], hairStyle: 'bald', beard: false, moustache: false, shaven: true, scar: !king, build: king ? 0.9 : 0.82,
+    tunic: king ? [40, 30, 52] : [70, 46, 34], trousers: king ? [30, 24, 40] : [52, 36, 28], boots: [30, 26, 24], leather: [44, 36, 30],
+    wool: king ? [52, 24, 70] : [96, 60, 30], rope: [120, 100, 60], tabard: king ? [60, 20, 90] : [0, 0, 0], sigil: [210, 180, 90],
+    armor: king, dress: !king, hood: !king, cloak: true,
+    undead: king ? 'skeleton' : 'ghoul', glow: king ? [200, 110, 255] : [255, 150, 40],
+  };
+}
 
 // The look of one of the dead: a peasant's rags over bone or grey flesh.
 function undeadLook(kind, seed) {
@@ -55,6 +74,8 @@ export function makeBody(key) {
   if (!def) return null;
   const seed = Number(s) | 0;
   if (kind === 'wolf' || kind === 'spider' || kind === 'watcher') return new Beast(kind, (def.scale ?? 1) * (0.9 + (seed % 7) * 0.03));
+  if (kind === 'webmother') return new Beast('spider', def.scale);
+  if (kind === 'hollowking' || kind === 'ashprophet') return new Character(lordLook(kind, seed), def.scale);
   const look = undeadLook(kind, seed);
   return new Character(look, def.scale ?? 1);
 }

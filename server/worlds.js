@@ -35,6 +35,7 @@
 //   uworlds/<username>     { ids: [...] }   the worlds a user owns or is a member of
 //   wchanges/<id>          { d: { personId: day }, c: [placeId], l: ["dungeon:4"],
 //                            t: { username: [x, z, angle] } (tents), w: the world's clock (seconds),
+//                            k: { style: day } the ancient lords killed,
 //                            s: clock shift over real time (old saves only) }
 //                          what players changed in the world: the land itself comes
 //                          from the seed, so this is all that needs keeping (see
@@ -73,6 +74,10 @@ function cleanChanges(o) {
     for (const [u, t] of Object.entries(o.t).slice(0, 40)) {
       if (USERNAME.test(u) && Array.isArray(t) && t.length === 3 && t.every((v) => typeof v === 'number' && Number.isFinite(v)) && Math.abs(t[0]) < 2100 && Math.abs(t[1]) < 2100) out.t[u] = t;
     }
+  }
+  // The ancient lords killed (src/ancients.js): ruin style 0-2 -> game day.
+  if (o.k && typeof o.k === 'object') {
+    for (const [i, v] of Object.entries(o.k)) if (/^[0-2]$/.test(i) && Number.isInteger(v) && v >= 0 && v < 1e7) (out.k ??= {})[i] = v;
   }
   // The world's clock (seconds; it only runs while someone plays).
   if (Number.isFinite(o.w) && o.w >= 0 && o.w < 1e11) out.w = Math.round(o.w);
@@ -199,7 +204,9 @@ function cleanKnow(k) {
   if (!k || typeof k !== 'object') return null;
   const e = typeof k.e === 'string' && k.e.length <= 3000 && /^[A-Za-z0-9+/=]*$/.test(k.e) ? k.e : '';
   const p = Array.isArray(k.p) ? k.p.slice(0, 400).filter((x) => Array.isArray(x) && Number.isInteger(x[0]) && x[0] >= 0 && x[0] < 1000 && (x[1] === 1 || x[1] === 2)).map((x) => [x[0], x[1]]) : [];
-  return { e, p };
+  // The ancient tongues they can read (src/ancients.js): 0-2.
+  const t = Array.isArray(k.t) ? [...new Set(k.t.filter((i) => i === 0 || i === 1 || i === 2))] : [];
+  return t.length ? { e, p, t } : { e, p };
 }
 
 const charView = (c) => c && { name: c.name, look: c.look, created: c.created, played: c.played, playTime: c.playTime ?? 0, state: c.state ?? null };

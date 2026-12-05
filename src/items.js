@@ -35,17 +35,31 @@ import { Gear } from './gear.js';
 export const START_COINS = 15;
 export const HORSE_PRICE = 120;   // horses aren't carried: they follow you (horse.js)
 
+// The three ancient ruins' books and trophies (ancients.js), one of each per
+// ruin: 'tome:0' teaches you to read the Obsidian Stair's letters, 'sigil:0'
+// is what its lord leaves when it falls.
+export const TONGUES = ['OBSIDIAN', 'SUN', 'ROOT'];
+export const BOOK_PRICE = 120;
+const SIGILS = ['CROWN OF THE HOLLOW KING', 'EYE OF THE ASH PROPHET', 'HEART OF THE MOTHER OF WEBS'];
+
 export function itemName(id, map) {
   if (id.startsWith('map:')) return `MAP: ${map?.regions[+id.slice(4)]?.name ?? 'A REGION'}`;
+  if (id.startsWith('tome:')) return `BOOK OF THE ${TONGUES[+id.slice(5)]} TONGUE`;
+  if (id.startsWith('sigil:')) return SIGILS[+id.slice(6)];
   return ITEMS[id]?.name ?? id.toUpperCase();
 }
 
 export function itemAbout(id) {
   if (id.startsWith('map:')) return 'SHOWS THE WHOLE REGION ON YOUR MAP.';
+  if (id.startsWith('tome:')) return `USE IT TO LEARN THE ${TONGUES[+id.slice(5)]} TONGUE, THE OLD WRITING ON ONE OF THE ANCIENT RUINS.`;
+  if (id.startsWith('sigil:')) return 'TAKEN FROM AN ANCIENT LORD AS IT FELL. IT IS STILL WARM.';
   return ITEMS[id]?.about ?? '';
 }
 
-export const isItem = (id) => typeof id === 'string' && (id in ITEMS || /^map:\d{1,2}$/.test(id));
+// What it costs in a shop.
+export const itemPrice = (id) => (id.startsWith('map:') ? 30 : id.startsWith('tome:') ? BOOK_PRICE : ITEMS[id]?.price ?? 0);
+
+export const isItem = (id) => typeof id === 'string' && (id in ITEMS || /^(map:\d{1,2}|tome:[0-2]|sigil:[0-2])$/.test(id));
 
 export class Bag {
   // `gear`: your arms and armour, each with its own wear (gear.js).
@@ -85,6 +99,13 @@ export function useItem(bag, id, ctx) {
     bag.take(id);
     ctx.knowledge.learnRegion(+id.slice(4));
     return `YOU STUDY THE MAP OF ${ctx.map.regions[+id.slice(4)].name}`;
+  }
+  if (id.startsWith('tome:')) {
+    const i = +id.slice(5);
+    if (ctx.knowledge.knowsTongue(i)) return `YOU CAN ALREADY READ THE ${TONGUES[i]} TONGUE.`;
+    bag.take(id);
+    ctx.knowledge.learnTongue(i);
+    return `YOU STUDY THE BOOK FOR HOURS. NOW YOU CAN READ THE ${TONGUES[i]} TONGUE.`;
   }
   const def = ITEMS[id];
   if (!def) return null;

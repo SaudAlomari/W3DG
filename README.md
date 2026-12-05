@@ -106,8 +106,9 @@ the host leaves, everyone else is dropped for a moment and goes straight
 back in, and one of them takes over running the world.
 
 Everyone sees everyone move, swing, aim and block. The NPCs see, chase and
-hit every player, guests included. A guest's own hits don't count yet
-(they can't hurt the NPCs), and players can't hurt each other. Every
+hit every player, guests included. A guest's blows, arrows and fire on
+the host's hostile NPCs are sent to the host's browser, which works them
+out, and what a guest kills is theirs. Players can't hurt each other. Every
 player, host or guest, saves their own character into the world.
 
 **Pausing with others:** the world only stops when *every* player in it
@@ -285,11 +286,49 @@ night, **ghouls** in the marsh. They come looking for you.
 
 Townsfolk's rumours (ANY NEWS?) are how you hear of all of it.
 
+### The ancient ruins and their lords
+
+How the game ends (`src/ancients.js`, built in `src/ancientbuild.js`).
+Every world has **three ancient ruins**, one of each kind, placed by the
+seed far out in the wilds: **the Obsidian Stair** (black glassy stone, a
+stepped pyramid and obelisks), **the Sun Court** (gold sandstone, a ring
+of columns and a great carved disc) and **the Root Gate** (mossy arches,
+roots, a giant stone head). Each has a carved stone and an altar in its
+own old letters.
+
+- **Reading**: READ THE INSCRIPTION shows letters nobody knows. Each
+  ruin's tongue is in one book (BOOK OF THE OBSIDIAN TONGUE...), sold by
+  the priest of one town (picked by the seed, 120 coins). Use it from the
+  BAG and you can read that tongue for good. Rumours tell where the ruins
+  are and which priest has which book.
+- **The recipe**: what the stone says: who sleeps there, and what to lay
+  on the altar to wake them, for example *4 BONE CHARMS, 3 SPIDER SILK
+  AND 3 HEALING DRAUGHTS*. Two things from monsters (only ones that world
+  has: wolf pelts, spider silk and bone from dungeons, ghoul teeth if
+  there's marsh, void shards if there are standing stones, rings if
+  outlaws camp in a ruin) and one a shop sells.
+- **Summoning**: with all of it in your bag, SUMMON THE ANCIENT LORD at
+  the altar. It's taken, the lord rises in the ring and a **wall of
+  light** stands up round it: whoever is inside, or walks in, can't get
+  out until the fight ends. The lords are **the Hollow King** (a giant
+  armoured skeleton with a great blade), **the Ash Prophet** (breathes
+  fire) and **the Mother of Webs** (a giant spider); each calls up its own
+  kind now and then. Its health shows along the bottom of the screen.
+- **Won**: everyone inside gets the lord's trophy and 150 coins. The kill
+  is kept for the whole world, for good (its altar goes cold).
+- **Lost**: nobody alive left inside (dying is a dream: you wake far
+  away) and after a few seconds the lord sinks back and the wall falls.
+  The offering is gone, unless your dream gives it back.
+
+Once all three are dead, something notices... (the Supreme Lord comes
+later).
+
 ### Saving the world
 
 The land, its towns and people all come from the seed, so a world's save
 only holds what players changed (`src/changes.js`): who's been killed and
-when, which curses were lifted, which hoards emptied, where everyone's
+when, which curses were lifted, which hoards emptied, which ancient lords
+are dead, where everyone's
 tent stands, and how far the clock has been moved on by sleeping. Whoever is running
 the world keeps it, passes it to everyone who joins, and saves it to the
 server (`wchanges/<world id>` in R2, beside the world) every 30 s or so
@@ -310,6 +349,9 @@ the brackets). Commands, upper or lower case:
   up, C straight down). For someone else, the command goes through
   whoever runs the world, and their browser asks the server
   (`GET /auth/role`) that the sender really is an admin before obeying.
+- `ancients()`: for testing the ancient lords: you can read all three
+  old tongues, every lord's offering goes in your bag, and the three ruins
+  go on your map.
 
 ## Controls (test scene)
 
@@ -483,6 +525,7 @@ start a fight between NPCs.
 - `src/people.js`, `src/life.js`, `src/society.js`: the people of each town, their days, and bringing them to life round the players
 - `src/talk.js`, `src/items.js`, `src/knowledge.js`: talking and trading, the bag, what you know of the map
 - `src/secrets.js`, `src/monsters.js`, `src/beasts.js`, `src/pocket.js`, `src/wonders.js`: the world's dangers and secrets, monsters and their bodies, dungeons and sky islands, and the strange things out there
+- `src/ancients.js`, `src/ancientbuild.js`, `src/ancienttex.js`: the three ancient ruins, their books, recipes and lords, and the walled fights
 - `src/changes.js`: what players changed in the world (the world's save)
 - `src/horse.js`, `src/tent.js`: horses (their bodies, following you, being ridden, other players' horses) and tents
 - `src/compass.js`: the compass, top right

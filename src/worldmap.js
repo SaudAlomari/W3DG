@@ -28,11 +28,12 @@ const SITE_BLEND = 22;
 export const RIVER_REACH = 22;     // metres beyond a river's edge that its valley can cut into the land           // metres over which a place's level ground blends into the land
 
 // How big each kind of place is (radius of its level ground, in metres).
-export const PLACE_SIZE = { city: 50, village: 36, ruin: 11, dungeon: 9, stones: 10 };
+export const PLACE_SIZE = { city: 50, village: 36, ruin: 11, dungeon: 9, stones: 10, ancient: 22 };
 
 // Browsers can differ in the last digit of sin, cos and atan2. Anything a
 // later choice depends on is rounded first, so every player's browser
 // makes the same choices from the same seed.
+export const ANCIENT_NAMES = ['THE OBSIDIAN STAIR', 'THE SUN COURT', 'THE ROOT GATE'];
 export const quantize = (v) => Math.round(v * 1e6) / 1e6;
 
 // A tiny binary heap of numbers (cell indices) keyed by a Float64Array.
@@ -148,6 +149,7 @@ export class WorldMap {
     this.makeRivers();
     this.makePlaces();
     this.makeRoads();
+    this.makeAncients();
     this.makeIndex();
     this.makeBridges();
   }
@@ -379,6 +381,55 @@ export class WorldMap {
       seed: (Math.imul(this.seed, 31) + id * 7919) >>> 0,
       streets: [],
     };
+  }
+
+  // The three ancient ruins (ancients.js): out in the wilds, well apart,
+  // away from towns, roads and rivers, one of each style. They're laid
+  // down after everything else, with their own random numbers, so a world
+  // made before them keeps every other place, road and name as it was;
+  // they only take the ids after the rest.
+  makeAncients() {
+    const n = this.n, H = this.h, rng = makeRng(this.seed ^ 0xa17c0de5), r = PLACE_SIZE.ancient;
+    const cands = [];
+    for (let j = 2; j < n - 2; j++) for (let i = 2; i < n - 2; i++) {
+      const k = j * n + i, x = this.cx(i), z = this.cx(j);
+      if (this.toEdge(x, z) < this.edge + 140) continue;
+      if (H[k] < this.water + 1) continue;
+      if (this.riverFar[k] * STEP < r + 30) continue;
+      // Level enough round about.
+      let rough = 0;
+      for (const [di, dj] of N8) rough = Math.max(rough, Math.abs(H[k] - H[(j + dj) * n + i + di]));
+      if (rough > 3.5) continue;
+      if (this.lakes.some((l) => (l.x - x) ** 2 + (l.z - z) ** 2 < (l.r + r + 40) ** 2)) continue;
+      if (this.places.some((p) => (p.x - x) ** 2 + (p.z - z) ** 2 < (p.kind === 'city' || p.kind === 'village' ? 240 : 110) ** 2)) continue;
+      // Off the roads (two cells round).
+      let road = false;
+      for (let dj = -2; dj <= 2 && !road; dj++) for (let di = -2; di <= 2; di++) if (this.roadCell?.[(j + dj) * n + i + di]) { road = true; break; }
+      if (road) continue;
+      cands.push([rng() - rough * 0.05, quantize(x + (rng() - 0.5) * 10), quantize(z + (rng() - 0.5) * 10)]);
+    }
+    cands.sort((a, b) => b[0] - a[0]);
+    // Three, as far apart as the land allows.
+    const picked = [];
+    for (const gap of [1300, 1000, 750, 500, 300, 0]) {
+      for (const c of cands) {
+        if (picked.length >= 3) break;
+        if (picked.every((q) => (q[1] - c[1]) ** 2 + (q[2] - c[2]) ** 2 >= gap * gap)) picked.push(c);
+      }
+      if (picked.length >= 3) break;
+    }
+    // Which style stands where.
+    const styles = [0, 1, 2];
+    for (let i = 2; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [styles[i], styles[j]] = [styles[j], styles[i]]; }
+    picked.forEach(([, x, z], k) => {
+      const id = this.places.length;
+      this.places.push({
+        id, kind: 'ancient', style: styles[k], name: ANCIENT_NAMES[styles[k]], x, z, r,
+        h: Math.max(this.water + 1, [0, 1, 2, 3, 4, 5, 6, 7, 8].reduce((t, q) => t + this.base(x + (q < 8 ? Math.cos(q * Math.PI / 4) * r * 0.9 : 0), z + (q < 8 ? Math.sin(q * Math.PI / 4) * r * 0.9 : 0)), 0) / 9), spacing: 300,
+        region: this.regionAt(x, z), seed: (Math.imul(this.seed, 31) + id * 7919) >>> 0, streets: [],
+      });
+    });
+    this.ancients = this.places.filter((p) => p.kind === 'ancient').sort((a, b) => a.style - b.style);
   }
 
   // --- Roads --------------------------------------------------------------------

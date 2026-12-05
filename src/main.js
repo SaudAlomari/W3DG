@@ -37,14 +37,15 @@ import { Touch } from './touch.js';
 import { MapView } from './mapview.js';
 import { GameMenu } from './gamemenu.js';
 import { Society } from './society.js';
-import { Knowledge } from './knowledge.js';
-import { Bag, useItem, itemName, itemAbout } from './items.js';
+import { Knowledge, SEEN } from './knowledge.js';
+import { Bag, useItem, itemName, itemAbout, isItem } from './items.js';
 import { Talk } from './talk.js';
 import { Secrets } from './secrets.js';
 import { Changes } from './changes.js';
 import { Monsters, lootOf } from './monsters.js';
 import { makeDungeon, makeIsland } from './pocket.js';
 import { Wonders } from './wonders.js';
+import { Ancients } from './ancients.js';
 import { text as drawText, rgb } from './font.js';
 import { Horse, HorsePuppet } from './horse.js';
 import { drawTent, tentCollider, tentDoor } from './tent.js';
@@ -92,6 +93,7 @@ let knowledge = new Knowledge(scene.map);
 const bag = new Bag();
 let secrets = null;      // the world's secrets (made when going into it)
 let rumours = [];
+let ancients = null;     // the three ancient ruins and their lords (ancients.js)
 // What players changed in the world (changes.js): kept by whoever runs it.
 let changes = new Changes();
 let changesSent = -1, changesSaved = 0;
@@ -154,8 +156,9 @@ let sinceSave = 0;       // seconds played since the last save
 //
 // The NPCs (run by the host) see, chase and hit guests too: the host tells
 // a guest's browser about each hit, and that browser works out the block
-// and the damage. A guest's own hits don't count yet (they can't hurt the
-// NPCs), and players can't hurt each other.
+// and the damage. A guest's own blows, arrows and fire on the host's
+// (hostile) NPCs are sent to the host, whose browser works them out, and
+// what a guest kills is theirs (a gift back). Players can't hurt each other.
 //
 // Going in never just waits: every step has its own time limit (net.js,
 // lobby.js), and on top of that the GOING IN page gives up after ENTER_WAIT
@@ -264,7 +267,7 @@ function hostTick() {
       const at = g.pose;
       if (!at) return [];
       return poses.filter(([n]) => (n.x - at.x) ** 2 + (n.z - at.z) ** 2 < 46 * 46).map(([, q]) => q);
-    }, everyonePaused(), sky.env());
+    }, everyonePaused(), sky.env(), { af: ancients?.info() ?? null });
   }
 }
 
@@ -293,6 +296,7 @@ function guestWorld(m) {
   }
   for (const id of npcPuppets.keys()) if (!seenNpcs.has(id)) npcPuppets.delete(id);
   worldPaused = !!m.wp;
+  ancients?.setInfo(m.af);
   if (m.env && typeof m.env === 'object') sky.set(m.env);
 }
 
@@ -302,6 +306,57 @@ function guestHit(h) {
   const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
   const kind = ['melee', 'arrow', 'flame'].includes(h.kind) ? h.kind : 'melee';
   strike(player, { amount: Math.max(0, Math.min(200, n(h.amount))), dx: n(h.dx), dz: n(h.dz), by: null, kind });
+}
+
+// As a guest: the host's NPCs, as things our own blows, arrows and fire can
+// land on. A hit is sent to the host, whose browser works it out (the
+// NPC's block and armour, and its death); what it leaves comes back as a
+// gift. Only hostile ones (combat.js canHurt; the host tells us which).
+const r3 = (v) => Math.round(v * 1000) / 1000;
+class PuppetBody {
+  constructor(pp) { this.pp = pp; this.control = { struck: false }; }
+  get x() { return this.pp.x; }
+  get z() { return this.pp.z; }
+  get heading() { return this.pp.h; }
+  get character() { return this.pp.character; }
+  get temper() { return this.pp.pose?.ho ? 'hostile' : 'weak'; }
+  get alive() { const p = this.pp.pose; return this.pp.visible && !p.dead && !(p.fa > 0.5); }
+  get blocking() { return false; }
+  remote(hit) {
+    guest?.sendAct({ k: 'hit', i: this.pp.id, amount: r3(hit.amount), dx: r3(hit.dx), dz: r3(hit.dz), kind: hit.kind });
+    return hit.amount;
+  }
+  onHit() {}
+}
+// The host's NPCs as things to hit (as a guest, out in the world).
+const hittable = () => (isGuest() && !pocket ? [...npcPuppets.values()].map((pp) => (pp.body ??= new PuppetBody(pp))) : []);
+// What the aim and arrows can land on.
+const aimBodies = () => (isGuest() && !pocket ? hittable() : castHere());
+
+// Hosting: a guest did something to our world.
+function guestAct(a, g) {
+  if (!a || typeof a !== 'object') return;
+  if (a.k === 'summon' && [0, 1, 2].includes(a.i)) { ancients?.start(a.i); return; }
+  if (a.k !== 'hit' || !Number.isInteger(a.i)) return;
+  const npc = society.byId.get(a.i), by = remotes.get(g.num);
+  if (!npc || !npc.alive || !by || Math.hypot(npc.x - by.x, npc.z - by.z) > 20) return;
+  const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  const d = Math.hypot(n(a.dx), n(a.dz)) || 1;
+  const kind = ['melee', 'arrow', 'flame'].includes(a.kind) ? a.kind : 'melee';
+  strike(npc, { amount: Math.max(0, Math.min(120, n(a.amount))), dx: n(a.dx) / d, dz: n(a.dz) / d, by, kind });
+}
+
+// As a guest: what we got off something we killed in the host's world.
+function takeGift(l) {
+  if (!l || typeof l !== 'object') return;
+  const got = [];
+  for (const it of Array.isArray(l.items) ? l.items.slice(0, 6) : []) {
+    if (!Array.isArray(it) || !isItem(it[0]) || !Number.isInteger(it[1]) || it[1] < 1 || it[1] > 5) continue;
+    bag.add(it[0], it[1]); got.push(itemName(it[0], scene.map));
+  }
+  const c = Number.isInteger(l.coins) ? Math.max(0, Math.min(200, l.coins)) : 0;
+  if (c) { bag.coins += c; got.push(`${c} COINS`); }
+  if (got.length) tell(`YOU TAKE ${got.join(', ')}`);
 }
 
 function freeze() {
@@ -410,6 +465,8 @@ function runWorld() {
     },
     // A guest's admin command, for us or for another guest.
     command: (m) => remoteCommand(m),
+    // A guest hit one of our NPCs, or woke an ancient lord.
+    act: (a, g) => guestAct(a, g),
   });
   getChanges(world.id).then((r) => {
     if (!current || current.world.id !== world.id) return;
@@ -420,6 +477,7 @@ function runWorld() {
     for (const [k, d] of Object.entries(mine.d)) changes.dead[k] = d;
     for (const id of mine.c) changes.cleansed[id] = 1;
     for (const k of mine.l) changes.looted[k] = 1;
+    for (const [i, d] of Object.entries(mine.k ?? {})) changes.lords[i] ??= d;
     // Our own tent, if we pitched or packed it before the save arrived.
     const pitched = mine.t[me()];
     const tentMoved = !!pitched || tentTouched;
@@ -435,7 +493,7 @@ function runWorld() {
     changes.setClock(t);
     clockSaved = t;
     changes.loaded = true;
-    changes.dirty = mine.c.length + mine.l.length + Object.keys(mine.d).length > 0 || tentMoved;
+    changes.dirty = mine.c.length + mine.l.length + Object.keys(mine.d).length + Object.keys(mine.k ?? {}).length > 0 || tentMoved;
     inGame();
   });
   enterStatus = '';
@@ -469,6 +527,7 @@ function joinWorld(hostName) {
     },
     world: guestWorld,
     hit: guestHit,
+    gift: (l) => takeGift(l),
     changes: (c) => changes.load(c),
     command: (m) => remoteCommand(m),
   });
@@ -602,7 +661,8 @@ function enterLand(world) {
   secrets = new Secrets(scene, society.people);
   secrets.changes = changes;
   monsters = new Monsters(scene, society, secrets);
-  rumours = secrets.rumours();
+  ancients = new Ancients(scene, society.people, ancientCtx);
+  rumours = secrets.rumours().concat(ancients.rumours());
   knowledge = new Knowledge(scene.map);
   player.spawn = scene.spawn;
   sky.setSeed(seed);
@@ -904,6 +964,7 @@ function startTalk(npc, sign = null) {
     changed: () => {},
     hasHorse: () => !!horse,
     buyHorse,
+    books: (p) => ancients?.booksAt(p) ?? [],
     onClose: () => {
       if (npc && !isGuest()) npc.talking = null;
       talking = null;
@@ -1154,6 +1215,10 @@ const COMMANDS = [
   ['', '(SPACE UP, C DOWN). GHOST() IS YOU'],
   ['UNLOCKMAP()', 'SHOWS YOU THE WHOLE MAP: ALL LAND'],
   ['', 'AND EVERY PLACE (KEPT IN YOUR SAVE)'],
+  ['ANCIENTS()', 'FOR TESTING THE ANCIENT LORDS: YOU'],
+  ['', 'CAN READ ALL 3 TONGUES, GET EVERY'],
+  ['', 'OFFERING, AND THE 3 RUINS GO ON'],
+  ['', 'YOUR MAP'],
 ]
 
 // Run a line typed into the command block: what it said back (lines).
@@ -1184,6 +1249,20 @@ async function runCommand(line) {
     const n = knowledge.unlockAll();
     const saved = await saveGame();
     return [`THE WHOLE MAP IS YOURS: ${scene.map.places.length} PLACES (${n} NEW).`, saved ? 'SAVED.' : 'IT SAVES WITH YOUR NEXT SAVE.'];
+  }
+  if (name === 'ancients') {
+    if (arg) return ['ANCIENTS() TAKES NOTHING IN THE BRACKETS'];
+    if (!ancients) return ['NOT IN A WORLD'];
+    const out = [];
+    for (const L of ancients.lords) {
+      knowledge.learnTongue(L.style);
+      for (const [id, n] of L.recipe) bag.add(id, n);
+      const site = ancients.sites[L.style];
+      if (site) knowledge.learn(site.id, SEEN, true);
+      out.push(`${site?.name ?? '?'}: ${L.recipe.map(([id, n]) => `${n} ${itemName(id, scene.map)}`).join(', ')}`);
+    }
+    const saved = await saveGame();
+    return ['YOU CAN READ ALL THREE TONGUES NOW. IN YOUR BAG:', ...out, saved ? 'SAVED.' : 'IT SAVES WITH YOUR NEXT SAVE.'];
   }
   return [`NO COMMAND ${name}(). TRY HELP()`];
 }
@@ -1216,7 +1295,15 @@ function drawPrompts() {
   }
   const n = knowledge.news[0];
   let y = 22;
-  if (performance.now() < say2Until && !talk.open) { drawText(renderer, say2, W / 2, y, 1, rgb(255, 226, 160), { align: 'center' }); y += 10; }
+  if (performance.now() < say2Until && !talk.open) {
+    // Long news on a few lines.
+    const lines = [''];
+    for (const w of say2.split(' ')) {
+      if (lines[lines.length - 1].length + w.length + 1 > 50 && lines[lines.length - 1]) lines.push('');
+      lines[lines.length - 1] += (lines[lines.length - 1] ? ' ' : '') + w;
+    }
+    for (const l of lines.slice(0, 4)) { drawText(renderer, l, W / 2, y, 1, rgb(255, 226, 160), { align: 'center' }); y += 10; }
+  }
   if (n && !talk.open) {
     drawText(renderer, n.text, W / 2, y, 1, rgb(220, 230, 190), { align: 'center' });
     n.time -= 1 / 60;
@@ -1329,6 +1416,12 @@ function saveWorldChanges() {
 
 // Something died: if you killed it, what it had is yours.
 function onDeath(npc) {
+  // A guest killed it: what it had is theirs.
+  if (npc.lastBy instanceof RemoteBody) {
+    const l = lootOf(npc);
+    if (l.items.length || l.coins) host?.gift(npc.lastBy.num, l);
+    return;
+  }
   if (npc.lastBy !== player) return;
   const l = lootOf(npc);
   const got = [];
@@ -1459,7 +1552,7 @@ const wonders = new Wonders({
   get secrets() { return secrets; },
   get knowledge() { return knowledge; },
   inPocket: () => !!pocket,
-  talking: () => talk.open,
+  talking: () => talk.open || !!ancients?.inFight(),
   kill: () => { if (!player.dead) player.die(); },
   teleport,
   changed,
@@ -1467,6 +1560,25 @@ const wonders = new Wonders({
   enterIsland: (isl) => { enterPocket(pocketFor('isle', isl)); tell('THE GROUND FALLS AWAY. YOU ARE IN THE SKY.', 5); },
 });
 extraUses.push(() => (pocket ? pocket.uses.map((u) => ({ ...u, act: () => pocketAct(u.act) })) : wonders.uses()));
+extraUses.push(() => (pocket || !ancients ? [] : ancients.uses()));
+
+// What the ancient ruins (ancients.js) need of the game.
+const ancientCtx = {
+  player, bag, tell,
+  get changes() { return changes; },
+  get knowledge() { return knowledge; },
+  get society() { return society; },
+  get monsters() { return monsters; },
+  isGuest,
+  inPocket: () => !!pocket,
+  // Everyone a fight counts: you, and (running the world) the other players.
+  players: () => [player, ...remoteBodies()],
+  changed,
+  sendSummon: (i) => guest?.sendAct({ k: 'summon', i }),
+  openPanel: (title, said, options) => openPanel(title, said, options),
+  dropArrows: (n) => arrows.drop(n.character),
+  saveSoon: () => saveGame(),
+};
 
 // Dark underground: only the torches (and yours) to see by.
 function pocketLight() {
@@ -1508,7 +1620,7 @@ function loose(shooter, power, from, target, f) {
 // The player's arrow flies towards whatever is under the middle of the
 // screen (so the reticle is honest at any range).
 function playerLoose(power, eye, f) {
-  const dist = rayDistance(eye, f, land, castHere(), view.distance + 0.3, 60, player);
+  const dist = rayDistance(eye, f, land, aimBodies(), view.distance + 0.3, 60, player);
   loose(player, power, player.nock ?? player.eye(), [eye[0] + f[0] * dist, eye[1] + f[1] * dist, eye[2] + f[2] * dist], f);
 }
 
@@ -1527,7 +1639,7 @@ function npcLoose(npc, power) {
 // camera: the thing under the reticle, or that far along the aim.
 function aimPoint(eye, f, reach) {
   const start = view.distance + 0.3;
-  const dist = rayDistance(eye, f, land, castHere(), start, start + reach, player);
+  const dist = rayDistance(eye, f, land, aimBodies(), start, start + reach, player);
   return [eye[0] + f[0] * dist, eye[1] + f[1] * dist, eye[2] + f[2] * dist];
 }
 
@@ -1598,12 +1710,12 @@ function frame(now) {
   // there, open to attack) until everyone is in the menu.
   paused = testPause || everyonePaused();
   const asGuest = isGuest();
-  // A guest's hits land on nothing in the world for now (see above), but
-  // do in a pocket (its dead are your own). Hosting, the NPCs' hits can
-  // land on the other players too.
+  // A guest's hits land on the host's NPCs' puppets (sent to the host, see
+  // above), and in a pocket on its own (its dead are your own). Hosting,
+  // the NPCs' hits can land on the other players too.
   const cast = castHere();
   const remoteList = remoteBodies();
-  let targets = pocket || !asGuest ? bodies : [player];
+  let targets = pocket || !asGuest ? bodies : [player, ...hittable()];
   // The sky: ours by the world's clock (which stops while everyone is
   // paused), or the host's once it's arrived.
   if (asGuest && sky.synced) sky.animate(dt); else sky.tick(dt, !paused);
@@ -1629,8 +1741,8 @@ function frame(now) {
     // Walked off (or they went for you, or died): the conversation ends.
     if (talk.open && talking && (Math.hypot(talking.x - player.x, talking.z - player.z) > 4 || talking.foe || (talking.alive === false) || talking.pose?.dead)) talk.close();
     torch = Math.max(0, torch - dt);
-    targets = pocket || !asGuest ? bodies : [player];
-    const npcTargets = !pocket && remoteList.length ? bodies.concat(remoteList) : bodies;
+    targets = pocket || !asGuest ? bodies : [player, ...hittable()];
+    const npcTargets = asGuest && !pocket ? targets : !pocket && remoteList.length ? bodies.concat(remoteList) : bodies;
     // Hosting from inside a pocket: the world's NPCs still go after the others.
     const worldTargets = pocket && !asGuest ? [...npcs, ...remoteList] : null;
     const otherCol = otherColliders();
@@ -1652,6 +1764,8 @@ function frame(now) {
     else if (horse && !pocket && !(horse.waiting && Math.hypot(horse.x - player.x, horse.z - player.z) > 80)) horse.update(dt, player, indoors(), horseColliders);
     updateHorsePuppets(dt);
     if (pocket) pocket.contain(player); else keepInside(player);
+    // The ancient lords' fights (and their walls).
+    ancients?.update(dt);
     playerCollider.x = player.x;
     playerCollider.z = player.z;
     playerCollider.r = player.alive ? (player.mount ? 0.6 : 0.35) : 0;
@@ -1725,7 +1839,7 @@ function frame(now) {
   if (torch > 0) renderer.lights.push({ pos: [player.x, groundY(player.x, player.z) + 2.2, player.z], color: [1.0, 0.7, 0.35], radius: 9 + Math.sin(time * 13) * 0.4 });
   for (const npc of seen) npc.flames?.lights(renderer.lights);
   if (pocket) pocket.lights(renderer.lights, player.x, player.z, time);
-  else wonders.lights(renderer.lights);
+  else { wonders.lights(renderer.lights); ancients?.lights(renderer.lights); }
   fov += (FOV - control.zoom - fov) * Math.min(1, dt * 10);
   renderer.setCamera(lookAt(eye, [eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]]), projFor(fov));
   sky.light(renderer);
@@ -1748,6 +1862,7 @@ function frame(now) {
   player.draw(renderer, cam.firstPerson, cam.hideHead, eye);
   arrows.draw(renderer);
   wonders.draw(renderer);
+  ancients?.draw(renderer);
   // Fire last: it's added on top of everything else.
   for (const npc of seen) npc.flames?.draw(renderer);
   player.flames.draw(renderer);
@@ -1756,6 +1871,7 @@ function frame(now) {
   drawSleep();
   for (const p of others.values()) p.label(renderer);
   if (!menu.active) hud.draw(renderer, player, seen);
+  if (!menu.active && !gameMenu.open) ancients?.hud(renderer);
   if (!menu.active && !gameMenu.open && !pocket) drawCompass(renderer, player, scene.map, knowledge, mapView.waypoint, time);
   if (!menu.active) drawPrompts();
   if (!menu.active && !gameMenu.open) talk.draw(renderer);
@@ -1842,5 +1958,5 @@ window.__w3dg = {
     player.frozen = false;
   },
   mapView, gameMenu, openGameMenu, closeGameMenu,
-  get horse() { return horse; }, get dream() { return dream; }, gearUpdate, buyHorse, mountHorse, dismount, startTalk, myPose, pitchTent, packTent, trySleep, getUp, bedsNear, runCommand, findUse, talk, bagInfo,
+  get horse() { return horse; }, get dream() { return dream; }, get ancients() { return ancients; }, gearUpdate, buyHorse, mountHorse, dismount, startTalk, myPose, pitchTent, packTent, trySleep, getUp, bedsNear, runCommand, findUse, talk, bagInfo,
   player, renderer, get scene() { return scene; }, sky, get npcs() { return npcs; }, get society() { return society; }, get pocket() { return pocket; }, get secrets() { return secrets; }, get changes() { return changes; }, get monsters() { return monsters; }, wonders, bag, teleport, use, enterPocket, leavePocket, pocketFor, view, arrows, hud, WEAPONS, menu, others, net: () => ({ host, guest, current, remotes, paused }), setPaused: (p) => { testPause = p; }, setCam: (c) => { testCam = c; } };

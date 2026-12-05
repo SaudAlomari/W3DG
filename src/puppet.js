@@ -14,6 +14,8 @@
 //   ap, s, l       aim pitch, punching side, arrow on the string
 //   fl, fa, sk, g  flinch, fall (dead, or lying down), sink into the ground
 //                  (negative: raised, on a bed or flying), gone
+// NPCs also send:
+//   hl, dead, ho   health (0..1), dead, hostile (1: a guest's blows can land)
 // Players also send:
 //   dd             dead
 //   sl             asleep (1), for sleeping through the night together
@@ -52,7 +54,7 @@ export function npcPose(n) {
     hy: r3(n.headYaw), hp: r3(n.headPitch), a: r3(n.attack), wp: n.weapon.id, b: r3(n.blockAmt),
     ai: r3(c.aimAmt), d: r3(c.charge), f: r3(c.heat), ap: r3(n.aimPitch), s: c.side ?? 0, l: !!c.loaded,
     fl: r3(n.flinch), fa: r3(Math.max(n.fall, n.lying ?? 0)), sk: r3(n.sink - (n.lying ?? 0) * (n.liftY ?? 0)), g: !!n.gone,
-    hl: r3(n.stats.health / n.stats.max.health), dead: !!n.dead,
+    hl: r3(n.stats.health / n.stats.max.health), dead: !!n.dead, ho: n.temper === 'hostile' ? 1 : 0,
   };
 }
 
