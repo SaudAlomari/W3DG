@@ -141,3 +141,7 @@ export function text(renderer, str, x, y, scale, color, { align = 'left', shadow
 
 // Characters the font can draw (for text entry).
 export const hasGlyph = (ch) => ch.toUpperCase() in G;
+
+// Add a character to the font (the ancient ruins' letters, ancients.js):
+// `rows` as in G, 7 strings of 5 'X' or '.'.
+export function addGlyph(ch, rows) { G[ch] = rows; }

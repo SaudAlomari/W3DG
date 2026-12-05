@@ -38,6 +38,7 @@ export const MARK = {
   ruin: { color: rgb(170, 160, 150), size: 1 },
   dungeon: { color: rgb(200, 60, 50), size: 1 },
   stones: { color: rgb(200, 200, 210), size: 1 },
+  ancient: { color: rgb(196, 120, 255), size: 2, label: true },   // the three ancient ruins (ancients.js)
 };
 
 // One painting of the whole map, `res` pixels across, done a few rows at a

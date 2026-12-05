@@ -29,6 +29,7 @@
 import { Mesh } from './mesh.js';
 import * as T from './naturetex.js';
 import { brickTexture, woodTexture, crateTexture, roofTexture, plasterTexture } from './texture.js';
+import { obsidianTexture, sunstoneTexture, mossStoneTexture, runesTexture } from './ancienttex.js';
 import { h2, noise, fbm, smooth, lerp } from './noise.js';
 import { WorldMap, RIVER_REACH, SITE_BLEND } from './worldmap.js';
 import { layoutPlace, drawPiece, makeBridge } from './village.js';
@@ -70,6 +71,9 @@ function textures() {
     road: T.roadTexture(), cobble: T.cobbleTexture(), thatch: T.thatchTexture(), timber: T.timberTexture(),
     dark: T.darkTexture(), iron: T.ironTexture(), brick: brickTexture(64), stone: brickTexture(64, 5),
     wood: woodTexture(64), log: T.logTexture(), crate: crateTexture(64), slate: roofTexture(64), plaster: plasterTexture(64),
+    // The three ancient ruins (ancients.js).
+    obsidian: obsidianTexture(), sunstone: sunstoneTexture(), moss: mossStoneTexture(),
+    runes0: runesTexture(0), runes1: runesTexture(1), runes2: runesTexture(2),
   };
   return TEX;
 }

@@ -26,7 +26,7 @@
 
 import { text, textWidth, rgb } from './font.js';
 import { JOBS, title } from './people.js';
-import { ITEMS, itemName, HORSE_PRICE } from './items.js';
+import { ITEMS, itemName, itemPrice, HORSE_PRICE } from './items.js';
 import { ARMS, armsFor, condition, mendCost, sellValue } from './gear.js';
 import { direction, howFar, HEARD } from './knowledge.js';
 
@@ -234,7 +234,8 @@ export class Talk {
   // Buy and sell.
   shop() {
     const ctx = this.ctx, p = ctx.person, bag = ctx.bag;
-    const wares = shopWares(p, ctx.map);
+    // (A priest may keep one of the old books, see ancients.js.)
+    const wares = [...shopWares(p, ctx.map), ...(ctx.books?.(p) ?? [])];
     const opts = [];
     for (const id of wares) {
       if (id === 'horse') {
@@ -250,7 +251,7 @@ export class Talk {
         } });
         continue;
       }
-      const cost = price(ctx, id.startsWith('map:') ? 30 : ITEMS[id].price);
+      const cost = price(ctx, itemPrice(id));
       opts.push({ label: `BUY ${itemName(id, ctx.map)}`, right: `${cost}`, dim: bag.coins < cost, act: () => {
         if (bag.coins < cost) return;
         bag.coins -= cost;

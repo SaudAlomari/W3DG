@@ -24,6 +24,7 @@
 
 import { Mesh, box, quadGrid } from './mesh.js';
 import { makeRng } from './names.js';
+import { ANCIENT_PIECES, layoutAncient } from './ancientbuild.js';
 
 // --- Putting things together in a building's own frame -----------------------
 
@@ -645,6 +646,7 @@ const PROP = {
     p.solid(-1.3, -0.45, 1.3, 0.45, 0.7);
   },
 };
+Object.assign(PROP, ANCIENT_PIECES);
 
 // Draw a piece into a chunk's meshes (`mesh(texName)` gives the mesh).
 export function drawPiece(mesh, piece) {
@@ -755,6 +757,7 @@ export function layoutPlace(place, map, ground = () => place.h) {
     if (t.town.buildings.some((b) => b.kind === 'smithy')) return t;
     return layoutTown(place, map, makeRng(place.seed), ground, true);
   }
+  if (place.kind === 'ancient') return layoutAncient(place, makePiece, rng);
   const pieces = [], y = place.h;
   const turn = rng() * Math.PI * 2;
   if (place.kind === 'ruin') {
