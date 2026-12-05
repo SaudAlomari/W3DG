@@ -12,8 +12,13 @@
 //   defensive  gold band. Minds its own business until someone hits it,
 //              then turns on whoever did and fights until one of them is
 //              down (or they get far enough away).
-//   hostile    red band. Attacks the player on sight (close enough, roughly
-//              in front, nothing in the way), and anyone who hits it.
+//   hostile    red band. Attacks players and weak or defensive NPCs on
+//              sight (close enough, roughly in front, nothing in the way),
+//              and anyone who hits it. Never hurts another hostile.
+//
+// Who can hurt whom is combat.js canHurt: players and defensive NPCs can
+// only hurt hostiles, so a defensive NPC also goes for any hostile it sees
+// (and never the player). A weak NPC a hostile goes for runs away.
 //
 // Every other NPC carries a weapon picked at random from WEAPONS (bare
 // hands included) and uses it with the same controller the player's weapon uses
@@ -41,7 +46,7 @@ import { Mesh } from './mesh.js';
 import { Texture } from './texture.js';
 import { resolveCircle, isFree, isPathClear } from './collide.js';
 import { WEAPONS, UNARMED, controlFor } from './weapons.js';
-import { Stats } from './combat.js';
+import { Stats, canHurt } from './combat.js';
 import { Flames } from './flames.js';
 import { drawBowString } from './bow.js';
 import { GLOVE_TIP } from './glove.js';
@@ -67,6 +72,7 @@ const RESPAWN = 20;         // seconds from death until a replacement appears
 const FLEE_TIME = 6;        // seconds a weak NPC runs from whoever hit it
 const FLEE_SAFE = 14;       // metres: far enough away to stop running
 const FLEE_SPEED = 4.4;
+const SCAN = 0.25;          // seconds between looks round for someone to fight
 
 export const TEMPERS = {
   weak: { health: 60, band: null, guard: 0 },
@@ -213,6 +219,13 @@ export class NPC {
     if (this.temper === 'weak' || !who || who === this || !who.alive) return;
     if (this.foe !== who) {
       this.foe = who;
+      // A weak NPC we go for runs for it.
+      if (who.temper === 'weak' && !who.isPlayer && !who.foe) {
+        who.threat = this;
+        who.fleeing = FLEE_TIME;
+        who.state = 'idle';
+        who.target = null;
+      }
       this.ai.cool = 0.3 + this.rand() * 0.4;
       this.ai.step = 'rest';
     }
@@ -229,9 +242,28 @@ export class NPC {
     this.stop(1 + this.rand() * 2);
   }
 
+  // Someone in sight we should fight, nearest first: for a hostile, the
+  // player or any NPC it can hurt; for a defensive one, a hostile NPC.
+  spot(player, crowd, colliders) {
+    let best = null, bd = Infinity;
+    const look = (b) => {
+      if (b === this || !b || !b.alive || b.dead || b.hidden || !canHurt(this, b)) return;
+      const d = Math.hypot(b.x - this.x, b.z - this.z);
+      if (d < bd && this.sees(b, colliders)) { best = b; bd = d; }
+    };
+    if (this.temper === 'hostile') look(player);
+    for (const n of crowd) {
+      if (Math.abs(n.x - this.x) > SIGHT || Math.abs(n.z - this.z) > SIGHT) continue;
+      if (this.temper === 'defensive' && n.temper !== 'hostile') continue;
+      look(n);
+    }
+    return best;
+  }
+
   // `staticColliders`: the scenery. `others`: dynamic colliders (player and
-  // other NPCs). `player`: used for noticing.
-  update(dt, staticColliders, others, player) {
+  // other NPCs). `player`: used for noticing. `crowd`: the NPCs round about
+  // (for picking fights; see spot).
+  update(dt, staticColliders, others, player, crowd = []) {
     this.time += dt;
     this.stats.update(dt);
     this.guardBroken = Math.max(0, this.guardBroken - dt);
@@ -247,7 +279,14 @@ export class NPC {
     // Asleep (lying in bed): no looking round, no turning to whoever walks
     // by, no talking. Only a blow wakes them (onHit).
     const asleep = (this.lying ?? 0) > 0 && !this.foe && !this.threat;
-    if (this.temper === 'hostile' && !this.foe && player.alive && this.sees(player, staticColliders)) this.engage(player);
+    if (this.temper !== 'weak' && !this.foe && !this.threat && !asleep) {
+      this.scan = (this.scan ?? this.rand() * SCAN) - dt;
+      if (this.scan <= 0) {
+        this.scan = SCAN;
+        const who = this.spot(player, crowd, staticColliders);
+        if (who) this.engage(who);
+      }
+    }
 
     const px = player.x - this.x, pz = player.z - this.z;
     const playerDist = Math.hypot(px, pz);

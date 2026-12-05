@@ -1446,7 +1446,7 @@ function loose(shooter, power, from, target, f) {
 // The player's arrow flies towards whatever is under the middle of the
 // screen (so the reticle is honest at any range).
 function playerLoose(power, eye, f) {
-  const dist = rayDistance(eye, f, land, castHere(), view.distance + 0.3);
+  const dist = rayDistance(eye, f, land, castHere(), view.distance + 0.3, 60, player);
   loose(player, power, player.nock ?? player.eye(), [eye[0] + f[0] * dist, eye[1] + f[1] * dist, eye[2] + f[2] * dist], f);
 }
 
@@ -1465,7 +1465,7 @@ function npcLoose(npc, power) {
 // camera: the thing under the reticle, or that far along the aim.
 function aimPoint(eye, f, reach) {
   const start = view.distance + 0.3;
-  const dist = rayDistance(eye, f, land, castHere(), start, start + reach);
+  const dist = rayDistance(eye, f, land, castHere(), start, start + reach, player);
   return [eye[0] + f[0] * dist, eye[1] + f[1] * dist, eye[2] + f[2] * dist];
 }
 
@@ -1597,14 +1597,14 @@ function frame(now) {
       const dynamic = [playerCollider, ...npcs.map((n) => n.collider), ...otherCol];
       for (const npc of npcs) {
         const cols = society.nearPlayer(npc.x, npc.z, 26) ? scene.collidersAt(npc.x, npc.z) : NO_COLLIDERS;
-        npc.update(dt, cols, dynamic, nearestPlayer(npc, remoteList));
+        npc.update(dt, cols, dynamic, nearestPlayer(npc, remoteList), npcs);
       }
     }
     if (pocket) {
       const dynamic = [playerCollider, ...pocket.npcs.map((n) => n.collider), ...otherCol];
       for (const npc of pocket.npcs) {
         if (Math.hypot(npc.x - player.x, npc.z - player.z) > 40) continue;
-        npc.update(dt, pocket.collidersAt(npc.x, npc.z), dynamic, player);
+        npc.update(dt, pocket.collidersAt(npc.x, npc.z), dynamic, player, pocket.npcs);
       }
     }
     // Swings that connect this frame (anyone in a wedge in front, in reach).
