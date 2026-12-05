@@ -512,9 +512,7 @@ const menu = new Menu(canvas, {
   touchShown: () => touch.wanted,
   resume() {
     menu.close();
-    player.frozen = false;
-    gamepad.sync();
-    capture();
+    backToPlay();
   },
   saveGame,
   command: (line) => runCommand(line),
@@ -542,6 +540,16 @@ function capture() {
   try { canvas.requestPointerLock?.()?.catch?.(() => {}); } catch { /* fine */ }
 }
 
+// A menu or a conversation just went away: back to playing, unless
+// another is still up (a talk under the pause or game menu waits there
+// and comes back when they close), which keeps you standing still.
+function backToPlay() {
+  gamepad.sync();
+  if (menu.active || gameMenu.open || talk.open) return;
+  player.frozen = false;
+  capture();
+}
+
 function openPause() {
   if (mode !== 'game' || menu.active) return;
   gameMenu.hide();
@@ -560,9 +568,7 @@ function openGameMenu(tab) {
 function closeGameMenu() {
   if (!gameMenu.open) return;
   gameMenu.hide();
-  player.frozen = false;
-  gamepad.sync();
-  capture();
+  backToPlay();
 }
 function toggleGameMenu() {
   if (gameMenu.open) closeGameMenu(); else openGameMenu();
@@ -751,11 +757,13 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Digit5' && !e.repeat && mode === 'game') changeWeather();
   else if (e.code === 'Digit6' && !e.repeat && mode === 'game') skipTime();
   else if (mode !== 'game' || menu.active) return;
-  else if (talk.open) {
+  // Talking (and no game menu over it): the list. Tab / M bring the game
+  // menu up over the talk, which waits under it.
+  else if (talk.open && !gameMenu.open && e.code !== 'Tab' && e.code !== 'KeyM') {
     if (e.code === 'ArrowUp' || e.code === 'KeyW') talk.move(-1);
     else if (e.code === 'ArrowDown' || e.code === 'KeyS') talk.move(1);
     else if ((e.code === 'KeyE' || e.code === 'Enter' || e.code === 'Space') && !e.repeat) talk.choose();
-    else if (e.code === 'Escape' || e.code === 'Tab') { e.preventDefault(); talk.close(); }
+    else if (e.code === 'Escape') { e.preventDefault(); talk.close(); }
     return;
   }
   else if (e.code === 'KeyE' && !e.repeat && !gameMenu.open) use();
@@ -895,9 +903,7 @@ function startTalk(npc, sign = null) {
     onClose: () => {
       if (npc && !isGuest()) npc.talking = null;
       talking = null;
-      player.frozen = false;
-      gamepad.sync();
-      capture();
+      backToPlay();
     },
   });
   talking = npc;
@@ -911,7 +917,7 @@ function openPanel(title, said, options) {
   if (document.pointerLockElement) document.exitPointerLock();
   talk.start({
     panel: { title, said, options: [...options, { label: 'LEAVE', act: () => {} }] },
-    onClose: () => { talking = null; player.frozen = false; gamepad.sync(); capture(); },
+    onClose: () => { talking = null; backToPlay(); },
   });
   talking = null;
 }
@@ -1199,8 +1205,8 @@ async function remoteCommand(m) {
 // The prompt for what's in front of you, and lines of news.
 function drawPrompts() {
   const W = renderer.width;
-  // (DISMOUNT only shows once the horse stands still: no need for it at a gallop.)
-  if (useTarget && !talk.open && !gameMenu.open && !menu.active && !(player.mount && player.mount.walk > 0.3)) {
+  // (Riding, E / A gets you off the horse, but no prompt says so.)
+  if (useTarget && !talk.open && !gameMenu.open && !menu.active && !player.mount) {
     const key = gamepad.connected ? 'A' : touch.wanted ? '' : 'E';
     drawText(renderer, `${key ? `(${key}) ` : ''}${useTarget.label}`, W / 2, 176, 1, rgb(255, 238, 200), { align: 'center' });
   }
@@ -1515,13 +1521,16 @@ function frame(now) {
   paused = menu.active || testPause;
   // Another menu came up (or we left the game): the game menu goes.
   if (gameMenu.open && (menu.active || mode !== 'game')) gameMenu.hide();
-  if (talk.open && (menu.active || mode !== 'game' || gameMenu.open)) talk.close();
+  // A talk waits under the pause and game menus (hidden, deaf) and comes
+  // back when they close; leaving the game ends it.
+  if (talk.open && mode !== 'game') talk.close();
+  talk.hidden = menu.active || gameMenu.open;
   // The menu reads the pad itself while it's up.
   if (!menu.active) gamepad.update(dt, player, padActions, paused, gameMenu.open, talk.open);
   else player.padMove = null;
   touch.update(mode === 'game' && !menu.active, mode === 'game' && menu.page === 'settings', gameMenu.open || talk.open);
   useTarget = findUse();
-  touch.setUse?.(useTarget && !gameMenu.open && !talk.open ? useTarget.label.split(' ')[0] : null);
+  touch.setUse?.(useTarget && !gameMenu.open && !talk.open ? (player.mount ? 'USE' : useTarget.label.split(' ')[0]) : null);
   if (mode === 'title') { titleFrame(dt); return; }
   // With others in the world it doesn't stop for a menu (you just stand
   // there, open to attack) until everyone is in the menu.
@@ -1682,7 +1691,7 @@ function frame(now) {
   if (!menu.active) hud.draw(renderer, player, seen);
   if (!menu.active && !gameMenu.open && !pocket) drawCompass(renderer, player, scene.map, knowledge, mapView.waypoint, time);
   if (!menu.active) drawPrompts();
-  if (!menu.active) talk.draw(renderer);
+  if (!menu.active && !gameMenu.open) talk.draw(renderer);
   if (!menu.active) gameMenu.draw(renderer, scene, pocket && pocketBack ? Object.assign(Object.create(player), pocketBack) : player, dt, { pad: gamepad.connected, touch: touch.wanted, info: bagInfo });
   if (control.reticle && player.alive && !paused && !gameMenu.open) reticle(control.reticle);
   menu.draw(renderer);

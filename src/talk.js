@@ -57,6 +57,7 @@ export class Talk {
   constructor(canvas) {
     this.canvas = canvas;
     this.open = false;
+    this.hidden = false; // a menu is over the talk: it waits, deaf, under it
     this.sel = 0;
     this.options = [];   // [{ label, act, dim }]
     this.lines = [];
@@ -73,31 +74,31 @@ export class Talk {
       return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H];
     };
     canvas.addEventListener('mousemove', (e) => {
-      if (!this.open || document.pointerLockElement) return;
+      if (!this.open || this.hidden || document.pointerLockElement) return;
       this.hover = this.optionAt(...point(e));
       if (this.hover >= 0) this.sel = this.hover;
     });
     canvas.addEventListener('click', (e) => {
-      if (!this.open || document.pointerLockElement) return;
+      if (!this.open || this.hidden || document.pointerLockElement) return;
       const i = this.optionAt(...point(e));
       if (i >= 0) { this.sel = i; this.choose(); }
     });
     // Wheel over the list: a row at a time.
     canvas.addEventListener('wheel', (e) => {
-      if (!this.open || document.pointerLockElement) return;
+      if (!this.open || this.hidden || document.pointerLockElement) return;
       e.preventDefault();
       this.scrollBy(Math.sign(e.deltaY) * ROW);
     }, { passive: false });
     // A finger on the list: drag it up and down; a tap (one that didn't
     // move) picks.
     canvas.addEventListener('touchstart', (e) => {
-      if (!this.open || this.swipe) return;
+      if (!this.open || this.hidden || this.swipe) return;
       const t = e.changedTouches[0], [x, y] = point(t);
       if (!this.inList(x, y)) return;
       this.swipe = { id: t.identifier, y, from: this.scrollTo, moved: false };
     }, { passive: true });
     canvas.addEventListener('touchmove', (e) => {
-      if (!this.open || !this.swipe) return;
+      if (!this.open || this.hidden || !this.swipe) return;
       for (const t of e.changedTouches) {
         if (t.identifier !== this.swipe.id) continue;
         e.preventDefault();
@@ -107,7 +108,7 @@ export class Talk {
       }
     }, { passive: false });
     canvas.addEventListener('touchend', (e) => {
-      if (!this.open) return;
+      if (!this.open || this.hidden) return;
       const t = e.changedTouches[0];
       const sw = this.swipe;
       if (sw && t.identifier !== sw.id) return;

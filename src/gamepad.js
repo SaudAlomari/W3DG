@@ -20,7 +20,8 @@
 // it (A on the waypoint takes it away).
 //
 // Talking (talk.js): D-pad or left stick up / down picks (the list
-// scrolls along), A chooses, B leaves.
+// scrolls along), A chooses, B leaves; Start / Select bring the game
+// menu / pause up over the talk, which comes back when they close.
 //
 // Browsers only reveal a pad after a button on it is pressed while the
 // page is open, so press any button first.
@@ -145,7 +146,8 @@ export class Gamepad {
       if (pressed(UP) || d < 0) on.talkMove(-1);
       else if (pressed(DOWN) || d > 0) on.talkMove(1);
       else if (pressed(A)) on.talkPick();
-      else if (pressed(B) || pressed(START)) on.talkClose();
+      else if (pressed(B)) on.talkClose();
+      else if (pressed(START)) on.menu(); // the game menu over the talk
       return;
     }
     if (pressed(START)) { on.menu(); return; }
