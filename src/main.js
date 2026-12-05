@@ -46,6 +46,7 @@ import { Monsters, lootOf } from './monsters.js';
 import { makeDungeon, makeIsland } from './pocket.js';
 import { Wonders } from './wonders.js';
 import { Ancients } from './ancients.js';
+import { Flames } from './flames.js';
 import { text as drawText, rgb } from './font.js';
 import { Horse, HorsePuppet } from './horse.js';
 import { drawTent, tentCollider, tentDoor } from './tent.js';
@@ -256,6 +257,8 @@ function hostTick() {
   }
   for (const id of others.keys()) if (!host.players.some((g) => g.num === id)) others.delete(id);
   for (const id of remotes.keys()) if (!others.has(id)) remotes.delete(id);
+  // A guest who walked off (or left) mid-talk lets the NPC go.
+  for (const n of npcs) if (n.talking instanceof RemoteBody && (!remotes.has(n.talking.num) || Math.hypot(n.talking.x - n.x, n.talking.z - n.z) > 5)) n.talking = null;
   if (host.players.length && changesSent !== changes.version) {
     changesSent = changes.version;
     host.sendChanges(changes.save());
@@ -319,7 +322,11 @@ class PuppetBody {
   get z() { return this.pp.z; }
   get heading() { return this.pp.h; }
   get character() { return this.pp.character; }
-  get temper() { return this.pp.pose?.ho ? 'hostile' : 'weak'; }
+  get temper() { return ['weak', 'hostile', 'defensive'][this.pp.pose?.ho ?? 0] ?? 'weak'; }
+  // For their health bar (hud.js).
+  get stats() { return { health: this.pp.pose?.hl ?? 1, max: { health: 1 } }; }
+  get barTimer() { return (this.pp.pose?.hl ?? 1) < 1 ? 1 : 0; }
+  get fighting() { return !!this.pp.pose?.fo; }
   get alive() { const p = this.pp.pose; return this.pp.visible && !p.dead && !(p.fa > 0.5); }
   get blocking() { return false; }
   remote(hit) {
@@ -333,9 +340,34 @@ const hittable = () => (isGuest() && !pocket ? [...npcPuppets.values()].map((pp)
 // What the aim and arrows can land on.
 const aimBodies = () => (isGuest() && !pocket ? hittable() : castHere());
 
+// Other players and (as a guest) the host's NPCs breathing fire: drawn
+// from their poses (`fd`), for show (the burning is done where they're run).
+function firePuppets() {
+  const list = [...others.values()];
+  if (isGuest() && !pocket) list.push(...npcPuppets.values());
+  return list;
+}
+function puppetFire(dt) {
+  for (const p of firePuppets()) {
+    const dir = p.visible ? p.pose.fd : null;
+    const firing = Array.isArray(dir) && dir.length === 3 && dir.every(Number.isFinite) && !!p.muzzle;
+    if (!firing && !p.flames) continue;
+    p.flames ??= new Flames();
+    if (firing) p.flames.fire(p.muzzle, dir, weaponById(p.pose.wp)?.range ?? 8, dt, land, [], p, 0);
+    p.flames.update(dt, land, [], firing);
+  }
+}
+
 // Hosting: a guest did something to our world.
 function guestAct(a, g) {
   if (!a || typeof a !== 'object') return;
+  // Talking to one of our NPCs: it stands still and faces them.
+  if (a.k === 'talk' && Number.isInteger(a.i)) {
+    const npc = society.byId.get(a.i), by = remotes.get(g.num);
+    if (!npc || !by) return;
+    if (a.on) { if (!npc.talking) npc.talking = by; } else if (npc.talking === by) npc.talking = null;
+    return;
+  }
   if (a.k === 'summon' && [0, 1, 2].includes(a.i)) { ancients?.start(a.i); return; }
   if (a.k !== 'hit' || !Number.isInteger(a.i)) return;
   const npc = society.byId.get(a.i), by = remotes.get(g.num);
@@ -467,6 +499,7 @@ function runWorld() {
     command: (m) => remoteCommand(m),
     // A guest hit one of our NPCs, or woke an ancient lord.
     act: (a, g) => guestAct(a, g),
+    shot: (a) => showShot(a),
   });
   getChanges(world.id).then((r) => {
     if (!current || current.world.id !== world.id) return;
@@ -528,6 +561,7 @@ function joinWorld(hostName) {
     world: guestWorld,
     hit: guestHit,
     gift: (l) => takeGift(l),
+    shot: (a) => showShot(a),
     changes: (c) => changes.load(c),
     command: (m) => remoteCommand(m),
   });
@@ -946,6 +980,8 @@ function startTalk(npc, sign = null) {
   freeze();
   if (document.pointerLockElement) document.exitPointerLock();
   if (npc && !isGuest()) npc.talking = player;
+  // (As a guest, the host's NPC is told to stop and face us.)
+  if (npc && isGuest() && Number.isInteger(npc.id)) guest.sendAct({ k: 'talk', i: npc.id, on: 1 });
   const person = npc?.person ?? null;
   let tick = 0;
   talk.start({
@@ -967,6 +1003,7 @@ function startTalk(npc, sign = null) {
     books: (p) => ancients?.booksAt(p) ?? [],
     onClose: () => {
       if (npc && !isGuest()) npc.talking = null;
+      if (npc && isGuest() && Number.isInteger(npc.id)) guest.sendAct({ k: 'talk', i: npc.id, on: 0 });
       talking = null;
       backToPlay();
     },
@@ -1018,6 +1055,8 @@ function bedsNear(place) {
 function trySleep(spot) {
   if (!sky.night) return tell(`TOO EARLY TO SLEEP: ${sky.clockText}. YOU CAN SLEEP FROM SUNSET (18:00).`, 5);
   if (npcs.some((n) => n.foe === player && n.alive)) return tell("YOU CAN'T SLEEP: SOMETHING IS AFTER YOU.");
+  // As a guest: anything hostile fighting close by.
+  if (hittable().some((b) => b.alive && b.temper === 'hostile' && b.fighting && Math.hypot(b.x - player.x, b.z - player.z) < 25)) return tell("YOU CAN'T SLEEP: SOMETHING IS AFTER YOU.");
   closeGameMenu();
   player.liedown(spot);
   sleepTime = 0;
@@ -1613,8 +1652,21 @@ function loose(shooter, power, from, target, f) {
   if (len < 1 || d[0] * f[0] + d[1] * f[1] + d[2] * f[2] < 0) { d = f; len = 1; }
   const speed = 16 + 36 * power;
   const t = len / speed;
-  arrows.fire(from, [d[0] / len * speed, d[1] / len * speed + GRAVITY * t / 2, d[2] / len * speed],
-    shooter, arrowDamage(shooter.weapon, power) * shooter.power);
+  const vel = [d[0] / len * speed, d[1] / len * speed + GRAVITY * t / 2, d[2] / len * speed];
+  arrows.fire(from, vel, shooter, arrowDamage(shooter.weapon, power) * shooter.power);
+  // Out in the world, everyone else sees it fly too.
+  if (shooter === player ? !pocket : !shooter.pocketed) {
+    const a = [from.map(r3), vel.map(r3)];
+    if (host) host.shot(a); else if (isGuest()) guest.sendShot(a);
+  }
+}
+
+// An arrow someone else loosed in the world: [nock, velocity].
+function showShot(a) {
+  const ok = (v) => Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) < 5000);
+  if (pocket || !Array.isArray(a) || !ok(a[0]) || !ok(a[1])) return;
+  if (Math.hypot(a[0][0] - player.x, a[0][2] - player.z) > 120) return;
+  arrows.show(a[0], a[1]);
 }
 
 // The player's arrow flies towards whatever is under the middle of the
@@ -1653,6 +1705,7 @@ function breathe(dt, eye, f, targets) {
   d = [d[0] / len, d[1] / len, d[2] / len];
   // Something right in your face: just go straight along the aim.
   if (len < 0.5 || d[0] * f[0] + d[1] * f[1] + d[2] * f[2] < 0.3) d = f;
+  player.fireDir = d;
   player.flames.fire(from, d, w.range, dt, land, targets, player, w.damage * player.power);
 }
 
@@ -1662,7 +1715,8 @@ function npcBreathe(dt, npc, targets) {
   const from = npc.muzzle ?? [npc.x, 1.4, npc.z];
   const t = npc.aimTarget;
   const d = [t[0] - from[0], t[1] - from[1], t[2] - from[2]], l = Math.hypot(...d) || 1;
-  npc.flames.fire(from, [d[0] / l, d[1] / l, d[2] / l], w.range, dt, land, targets, npc, w.damage * npc.power);
+  npc.fireDir = [d[0] / l, d[1] / l, d[2] / l];
+  npc.flames.fire(from, npc.fireDir, w.range, dt, land, targets, npc, w.damage * npc.power);
 }
 
 // Aim reticle: four short ticks round the centre that close in as the
@@ -1800,7 +1854,7 @@ function frame(now) {
       c.shot = null;
       if (!npc.flames) continue;
       const firing = npc.alive && c.firing && c.aimAmt > 0.6 && !!npc.aimTarget;
-      if (firing) npcBreathe(dt, npc, tg);
+      if (firing) npcBreathe(dt, npc, tg); else npc.fireDir = null;
       npc.flames.update(dt, land, tg, firing);
     }
     for (const npc of shooters) if (npc.vanished) { arrows.drop(npc.character); npc.vanished = false; }
@@ -1831,11 +1885,13 @@ function frame(now) {
   control.shot = null;
   // Fire only once the arm is up, so it doesn't come out of a lowered hand.
   const firing = !paused && control.firing && control.aimAmt > 0.6;
-  if (firing) { breathe(dt, eye, f, targets); wearOut(bag.gear.held, dt); }
+  if (firing) { breathe(dt, eye, f, targets); wearOut(bag.gear.held, dt); } else player.fireDir = null;
+  if (!paused) puppetFire(dt);
   if (!paused) player.flames.update(dt, land, targets, firing);
   const seen = castHere();
   renderer.lights.length = 0;
   player.flames.lights(renderer.lights);
+  for (const p of firePuppets()) p.flames?.lights(renderer.lights);
   if (torch > 0) renderer.lights.push({ pos: [player.x, groundY(player.x, player.z) + 2.2, player.z], color: [1.0, 0.7, 0.35], radius: 9 + Math.sin(time * 13) * 0.4 });
   for (const npc of seen) npc.flames?.lights(renderer.lights);
   if (pocket) pocket.lights(renderer.lights, player.x, player.z, time);
@@ -1866,11 +1922,12 @@ function frame(now) {
   // Fire last: it's added on top of everything else.
   for (const npc of seen) npc.flames?.draw(renderer);
   player.flames.draw(renderer);
+  for (const p of firePuppets()) p.flames?.draw(renderer);
   if (!pocket?.dark) sky.drawRain(renderer, eye, paused ? 0 : dt);
   whiteout(wonders.whiteout);
   drawSleep();
   for (const p of others.values()) p.label(renderer);
-  if (!menu.active) hud.draw(renderer, player, seen);
+  if (!menu.active) hud.draw(renderer, player, asGuest && !pocket ? hittable() : seen);
   if (!menu.active && !gameMenu.open) ancients?.hud(renderer);
   if (!menu.active && !gameMenu.open && !pocket) drawCompass(renderer, player, scene.map, knowledge, mapView.waypoint, time);
   if (!menu.active) drawPrompts();

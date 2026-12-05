@@ -72,6 +72,8 @@ function invertRigid(m) {
   return r;
 }
 
+const NOBODY = [];
+
 export class Arrows {
   constructor() {
     this.flying = [];  // { p, v, age, owner, damage }
@@ -82,6 +84,12 @@ export class Arrows {
   // `owner`, doing `damage` to whoever it hits.
   fire(pos, vel, owner = null, damage = 0) {
     this.flying.push({ p: pos.slice(), v: vel.slice(), age: 0, owner, damage });
+  }
+
+  // An arrow someone else's browser loosed (main.js), just to see it fly:
+  // it hits nobody, only sticks where it lands.
+  show(pos, vel) {
+    this.flying.push({ p: pos.slice(), v: vel.slice(), age: 0, owner: null, damage: 0, ghost: true });
   }
 
   // Forget arrows stuck in this character (it's gone).
@@ -105,7 +113,7 @@ export class Arrows {
       const n = Math.max(1, Math.ceil(Math.hypot(...d) / STEP));
       for (let i = 1; i <= n; i++) {
         const q = [old[0] + d[0] * i / n, old[1] + d[1] * i / n, old[2] + d[2] * i / n];
-        const hit = pointHit(q, scene, bodies, a.owner);
+        const hit = pointHit(q, scene, a.ghost ? NOBODY : bodies, a.owner);
         if (hit) {
           this.stick(a, q, hit);
           return false;
