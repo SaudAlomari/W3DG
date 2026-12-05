@@ -9,9 +9,10 @@
 // outside its own bounds it hands height() back to the world (the NPCs
 // up there still stand on it).
 //
-// The dead in a pocket are only in your own game (pocket.npcs, run by each
-// browser for itself): they come up out of the dark as you get near each
-// room. The hoard at the bottom (and the island's chest) can be emptied
+// The dead in a pocket are shared: whoever runs the world runs them
+// (pocket.npcs, see runPockets in main.js) for every player inside, and the
+// guests see them as puppets. They come up out of the dark as anyone gets
+// near each room, and once nobody is inside the pocket goes back as it was. The hoard at the bottom (and the island's chest) can be emptied
 // once, for good (a world change, changes.js).
 //
 // Dungeons: a grid of square stone halls joined by doorways (a maze, with
