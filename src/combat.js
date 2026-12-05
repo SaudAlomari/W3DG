@@ -131,6 +131,13 @@ export function strike(target, hit) {
       }
     }
   }
+  // Armour takes its share off what gets through (gear.js; NPCs' from
+  // what they wear, npc.js). Every hit wears it a little.
+  const cut = target.armourCut ?? 0;
+  if (cut > 0 && amount > 0) {
+    target.onArmourHit?.(amount);
+    amount *= 1 - cut;
+  }
   s.health = Math.max(0, s.health - amount);
   s.idle.health = 0;
   target.onHit({ ...hit, amount, blocked, broke });
@@ -138,9 +145,10 @@ export function strike(target, hit) {
 }
 
 // The frame a melee swing (or punch) connects: everyone else in a wedge in
-// front of the attacker, within reach, gets hit.
+// front of the attacker, within reach, gets hit. Returns how many it hit.
 export function meleeStrike(attacker, bodies) {
   const { reach, arc, damage } = attacker.weapon;
+  let hits = 0;
   for (const b of bodies) {
     if (b === attacker || !b.alive || !canHurt(attacker, b)) continue;
     const dx = b.x - attacker.x, dz = b.z - attacker.z, d = Math.hypot(dx, dz);
@@ -148,7 +156,9 @@ export function meleeStrike(attacker, bodies) {
     const off = Math.atan2(dx, dz) - attacker.heading;
     if (Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) >= arc) continue;
     strike(b, { amount: damage * attacker.power, dx: dx / d, dz: dz / d, by: attacker, kind: 'melee' });
+    hits++;
   }
+  return hits;
 }
 
 // Arrow damage grows with how far the bow was drawn (power 0..1).

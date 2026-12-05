@@ -95,7 +95,28 @@ export const WEAPONS = [
     stamina: 6,
     hint: 'left click / F punch · hold right click to block',
   },
+  {
+    // The sword every new character starts with: short, light, weak.
+    id: 'shortsword', name: 'shortsword', type: 'melee', hand: 'R', mesh: () => swordMesh(0.62), pose: 'sword',
+    swingTime: 0.5, hitAt: 0.45, reach: 1.6, arc: 1.0,
+    damage: 14,
+    stamina: 10,
+    hint: 'left click / F swing · hold right click to block',
+  },
+  {
+    // A smith's best blade (cities only): long reach, heavy blows, slow.
+    id: 'longsword', name: 'longsword', type: 'melee', hand: 'R', mesh: () => swordMesh(1.3), pose: 'sword',
+    swingTime: 0.72, hitAt: 0.47, reach: 2.25, arc: 1.15,
+    damage: 36,
+    stamina: 18,
+    hint: 'left click / F swing · hold right click to block',
+  },
 ];
+
+// What NPCs (townsfolk, outlaws) pick from when they're handed a weapon.
+export const NPC_WEAPONS = ['sword', 'bow', 'flameGlove', 'fists'].map((id) => WEAPONS.find((w) => w.id === id));
+
+export const weaponById = (id) => WEAPONS.find((w) => w.id === id) ?? null;
 
 const approach = (v, target, rate, dt) => v + (target - v) * Math.min(1, rate * dt);
 

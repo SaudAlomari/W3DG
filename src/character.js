@@ -75,6 +75,11 @@ export function characterTexture(look) {
   const cropped = look.hairStyle === 'cropped';
   const style = cropped ? 'short' : look.hairStyle;
   const peasant = look.outfit === 'peasant';
+  // Quilted or leather jacket colour (armour: padded jacket, jerkin).
+  const jk = look.jerkinColor ?? leather;
+  // A linen coif covering the hair, ears and neck (hair style 'covered').
+  const covered = style === 'covered';
+  const coifAt = (x, y) => mul(grime([196, 186, 164], x, y, 33), (x + y) % 7 === 0 ? 0.9 : 1);
 
   const paint = (rect, fn) => {
     const [rx, ry, rw, rh] = rect;
@@ -178,6 +183,13 @@ export function characterTexture(look) {
       if (y === 26 && x >= 13 && x <= 18 && !look.beard) c = [skin[0] * 0.8, skin[1] * 0.58, skin[2] * 0.54];
       if (look.moustache && (((y === 23 || y === 24) && x >= 11 && x <= 20) || (y >= 25 && y <= 27 && (x === 11 || x === 20)))) c = hairAt(x, y);
       if (look.scar && x >= 22 && x <= 23 && y >= 9 && y <= 20 && (x + y) % 2) c = mixc(c, [130, 64, 54], 0.55);
+      // A woman's face: finer brows, a little colour in the lips.
+      if (look.female) {
+        if ((y === 10 || y === 11) && (x === 6 || x === 12 || x === 19 || x === 25)) c = skinAt(x, y);
+        if (y === 25 && x >= 12 && x <= 19) c = [skin[0] * 0.78, skin[1] * 0.48, skin[2] * 0.48];
+        if (y === 26 && x >= 13 && x <= 18) c = [skin[0] * 0.86, skin[1] * 0.6, skin[2] * 0.58];
+      }
+      if (covered && (y <= 7 || x <= 3 || x >= 28 || y >= 29)) return coifAt(x, y);
       // Hairline.
       if (style === 'short' && (y <= 4 || (y <= 6 && (x <= 4 || x >= 27)) || (y === 5 && x >= 18 && x <= 25))) c = scalpAt(x, y);
       if (style === 'long' && (y <= 5 || x <= 2 || x >= 29)) c = hairAt(x, y);
@@ -196,6 +208,7 @@ export function characterTexture(look) {
       if (style === 'short' && (y <= 7 || (x >= 20 && y <= 25) || (x >= 11 && x <= 14 && y <= 16))) c = scalpAt(x, y);
       if (style === 'long' && (y <= 7 || x >= 6)) c = hairAt(x, y);
       if (style === 'bald' && x >= 19 && y >= 8 && y <= 16) c = hairAt(x, y);
+      if (covered && (x >= 4 || y <= 7 || y >= 26)) c = coifAt(x, y);
       if (isBand(y, 6)) c = bandAt(x, y, 6);
       return c;
     });
@@ -203,20 +216,22 @@ export function characterTexture(look) {
       let c = scalpAt(x, y);
       if (style === 'short' && y >= 26) c = mul(skinAt(x, y), y === 26 ? 0.75 : 0.9);
       if (style === 'bald' && (y < 8 || y > 16)) c = skinAt(x, y);
+      if (covered) c = coifAt(x, y);
       if (isBand(y, 6) || (look.band && y > 8 && y < 16 && (x === 15 || x === 16))) c = bandAt(x, y, 6);
       return c;
     });
     paint(R.hairTop, (x, y) => (style === 'bald' ? mul(skinAt(x, y), 1.05) : x === 20 ? mul(scalpAt(x, y), 0.7) : scalpAt(x, y)));
   }
-  paint(R.hair, (x, y) => hairAt(x, y));
+  if (covered) paint(R.hairTop, coifAt);
+  paint(R.hair, (x, y) => (covered ? coifAt(x, y) : hairAt(x, y)));
   paint(R.skin, (x, y) => skinAt(x, y));
 
   // Torso: mail, a tabard down the middle with a faded sigil, a belt, and
   // a baldric across the chest. Backpack straps if there's a pack.
   const torso = (front) => (x, y, w) => {
-    let c = look.jerkin ? grime(leather, x, y, 15) : mail(x, y);
+    let c = look.jerkin ? grime(jk, x, y, 15) : mail(x, y);
     if (look.jerkin && (x % 6 === 0) && y > 4) c = mul(c, 0.82);          // quilting
-    if (x >= 8 && x <= 23 && y >= 6) {
+    if (tabard && x >= 8 && x <= 23 && y >= 6) {
       c = grime(tabard, x, y, 4);
       if (x === 8 || x === 23) c = mul(c, 0.7);
       const d = Math.abs(x - 15.5) + Math.abs(y - 20);
@@ -230,9 +245,9 @@ export function characterTexture(look) {
   };
   paint(R.torsoFront, torso(true));
   paint(R.torsoBack, torso(false));
-  paint(R.torsoSide, (x, y) => (y >= 35 && y <= 38 ? grime(leather, x, y, 6) : look.jerkin ? grime(leather, x, y, 15) : mail(x, y, 1)));
+  paint(R.torsoSide, (x, y) => (y >= 35 && y <= 38 ? grime(leather, x, y, 6) : look.jerkin ? grime(jk, x, y, 15) : mail(x, y, 1)));
   paint(R.plate, (x, y) => metal(x, y));
-  paint(R.mail, (x, y) => (look.jerkin ? grime(leather, x, y, 15) : mail(x, y, 2)));
+  paint(R.mail, (x, y) => (look.jerkin ? grime(jk, x, y, 15) : mail(x, y, 2)));
   paint(R.leather, (x, y) => grime(leather, x, y, 8));
   paint(R.pauldron, (x, y) => {
     let c = metal(x, y, 3);
@@ -241,7 +256,7 @@ export function characterTexture(look) {
     if ((x === 3 || x === 12) && y === 3) c = [170, 160, 140];               // rivets
     return c;
   });
-  paint(R.sleeve, (x, y) => (look.jerkin ? mul(grime(leather, x, y, 16), x === 8 ? 0.8 : 1) : mail(x, y, 4)));
+  paint(R.sleeve, (x, y) => (look.jerkin ? mul(grime(jk, x, y, 16), x === 8 ? 0.8 : 1) : mail(x, y, 4)));
   // Forearm: plate gauntlet with lames if armoured, else a laced bracer.
   paint(R.fore, (x, y) => {
     if (look.armor) {
@@ -250,7 +265,7 @@ export function characterTexture(look) {
       if (y % 7 === 1) c = mul(c, 1.2);
       return c;
     }
-    if (y < 8) return look.jerkin ? grime(leather, x, y, 16) : mail(x, y, 4);
+    if (y < 8) return look.jerkin ? grime(jk, x, y, 16) : mail(x, y, 4);
     let c = grime(mul(leather, 0.8), x, y, 9);
     if (y === 8 || y === 31) c = mul(c, 0.6);
     if ((x === 7 || x === 8) && y % 4 === 2) c = [150, 130, 96];             // lacing
@@ -278,14 +293,14 @@ export function characterTexture(look) {
   // Pelvis: the tabard hanging down the front and back, ragged at the
   // hem, mail at the sides.
   const pelvis = (x, y) => {
-    if (x >= 8 && x <= 23) {
+    if (tabard && x >= 8 && x <= 23) {
       const c = grime(tabard, x, y, 4);
       return y >= 13 && hash(x, 0, seed + 11) > 0.5 ? mul(c, 0.4) : c;
     }
-    return look.jerkin ? grime(leather, x, y, 15) : mail(x, y, 7);
+    return look.jerkin ? grime(jk, x, y, 15) : mail(x, y, 7);
   };
   paint(R.pelvisFront, pelvis);
-  paint(R.pelvisSide, (x, y) => (look.jerkin ? grime(leather, x, y, 15) : mail(x, y, 7)));
+  paint(R.pelvisSide, (x, y) => (look.jerkin ? grime(jk, x, y, 15) : mail(x, y, 7)));
   paint(R.thigh, (x, y) => { const c = grime(trousers, x, y, 12); return x === 0 || x === 15 ? mul(c, 0.85) : c; });
   paint(R.wool, (x, y) => grime(wool, x, y, 3));
   // Cloak: heavy wool with folds, worn ragged at the hem (black = torn away;
@@ -403,8 +418,10 @@ function paintPeasant(look, paint, grime, skinAt) {
   paint(R.torsoSide, (x, y) => (y >= 34 && y <= 36 ? ropeAt(x, y) : cloth(x, y, 1)));
   paint(R.mail, (x, y) => cloth(x, y, 2));
   paint(R.sleeve, (x, y) => mul(cloth(x, y, 3), x === 8 ? 0.85 : 1));
-  // Sleeve rolled up just below the elbow, then bare forearm.
+  // Sleeve rolled up just below the elbow, then bare forearm (a woman's
+  // dress has long sleeves, down to a cuff at the wrist).
   paint(R.fore, (x, y) => {
+    if (look.female) return mul(cloth(x, y, 4), y >= 28 ? 0.8 : x === 8 ? 0.9 : 1);
     if (y < 9) return mul(cloth(x, y, 4), y === 8 ? 0.7 : y >= 6 ? 1.1 : 1);
     return mul(skinAt(x, y), y >= 30 ? 0.9 : 1);
   });
@@ -503,7 +520,7 @@ function bodyPlan(look) {
       // Hair has some volume: a cap over the top and a layer down the back.
       ...(look.hairStyle === 'bald' || look.hairStyle === 'cropped' ? [] : [
         [{ w: 0.214, d: 0.244, wt: 0.2, dt: 0.23, y0: 0.26, y1: 0.325 }, sides(R.hair, R.hairTop, R.hair)],
-        [{ w: 0.2, d: 0.04, wt: 0.21, dt: 0.05, y0: look.hairStyle === 'long' ? -0.06 : 0.09, y1: 0.29, z: -0.11 }, sides(R.hair, R.hair)],
+        [{ w: 0.2, d: 0.04, wt: 0.21, dt: 0.05, y0: look.hairStyle === 'long' || look.hairStyle === 'covered' ? -0.06 : 0.09, y1: 0.29, z: -0.11 }, sides(R.hair, R.hair)],
       ]),
     ];
   return [
@@ -517,7 +534,7 @@ function bodyPlan(look) {
           { front: R.pelvisFront, back: R.pelvisFront, left: R.pelvisSide, right: mirror(R.pelvisSide), top: R.mail, bottom: R.leather }],
     ] },
     { name: 'torso', parent: 'hips', at: [0, 0.04, 0], boxes: [
-      [{ w: 0.31, d: 0.2, wt: 0.42, dt: 0.23, y0: 0, y1: 0.5 },
+      [{ w: 0.31, d: 0.2, wt: look.female ? 0.38 : 0.42, dt: 0.23, y0: 0, y1: 0.5 },
         { front: R.torsoFront, back: R.torsoBack, left: R.torsoSide, right: mirror(R.torsoSide), top: R.mail, bottom: R.mail }],
       // Cloak: a mantle round the shoulders and five ragged strips.
       ...(look.cloak ? [
@@ -534,7 +551,7 @@ function bodyPlan(look) {
     ...['L', 'R'].flatMap((s) => {
       const x = s === 'L' ? 1 : -1;
       return [
-        { name: 'arm' + s, parent: 'torso', at: [x * 0.255, 0.45, 0], boxes: [
+        { name: 'arm' + s, parent: 'torso', at: [x * (look.female ? 0.24 : 0.255), 0.45, 0], boxes: [
           ...(look.armor ? [
             [{ w: 0.18, d: 0.19, wt: 0.13, dt: 0.15, y0: -0.05, y1: 0.08, x: x * 0.012 }, sides(R.pauldron, R.plate, R.plate)],
             [{ w: 0.16, d: 0.17, wt: 0.16, dt: 0.17, y0: -0.12, y1: -0.04, x: x * 0.012 }, sides(R.pauldron, R.plate, R.plate)],

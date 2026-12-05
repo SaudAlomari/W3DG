@@ -27,6 +27,7 @@
 import { text, textWidth, rgb } from './font.js';
 import { JOBS, title } from './people.js';
 import { ITEMS, itemName, HORSE_PRICE } from './items.js';
+import { ARMS, armsFor, condition, mendCost, sellValue } from './gear.js';
 import { direction, howFar, HEARD } from './knowledge.js';
 
 const W = 320, H = 240;
@@ -200,6 +201,11 @@ export class Talk {
     opts.push({ label: 'ANY NEWS?', act: () => this.menu(news(ctx)) });
     opts.push({ label: 'SEEN ANY TRAVELLERS?', act: () => this.menu(travellers(ctx)) });
     if (JOBS[p.job]?.sells) opts.push({ label: 'TRADE', act: () => this.shop() });
+    if (armsFor(p.job, true).length) {
+      opts.push({ label: p.job === 'smith' ? 'BUY ARMS AND ARMOUR' : 'BUY BOWS AND SUCH', act: () => this.arms() });
+      if (p.job === 'smith') opts.push({ label: 'MEND MY GEAR', act: () => this.mend() });
+      opts.push({ label: 'SELL ARMS OR ARMOUR', act: () => this.sellArms() });
+    }
     if (p.job === 'innkeeper') opts.push({ label: `A BED FOR THE NIGHT (${price(ctx, 6)} COINS)`, act: () => this.rest() });
     opts.push({ label: 'LEAVE', act: () => this.close() });
     this.show(said, opts);
@@ -268,6 +274,78 @@ export class Talk {
     opts.push({ label: 'BACK', act: () => this.menu(pick(p.seed, ['SUIT YOURSELF.', 'ANYTHING ELSE?'])) });
     const said = this.shopSaid ?? (p.good < -0.3 ? 'COIN FIRST. THEN WE TALK.' : 'HAVE A LOOK.');
     this.shopSaid = null;
+    this.show(`${said} (YOU HAVE ${bag.coins} COINS)`, opts);
+  }
+
+  // Arms and armour (gear.js): buy one and it's in your hand or on your
+  // back straight away (what you had goes in your bag).
+  arms() {
+    const ctx = this.ctx, p = ctx.person, bag = ctx.bag, g = bag.gear;
+    const city = ctx.map.places[p.place]?.kind === 'city';
+    const opts = armsFor(p.job, city).map((id) => {
+      const a = ARMS[id], cost = price(ctx, a.price);
+      return { label: `${a.name}${a.cut ? ` (${Math.round(a.cut * 100)}% LESS HURT)` : ''}`, right: `${cost}`, dim: bag.coins < cost || g.full, act: () => {
+        if (bag.coins < cost) return;
+        if (g.full) { this.armsSaid = "YOU CAN'T CARRY ANY MORE. SELL SOMETHING."; this.arms(); return; }
+        bag.coins -= cost;
+        g.use(g.add(id));
+        ctx.changed?.();
+        this.armsSaid = a.kind === 'a'
+          ? pick(ctx.tick(), ['IT FITS YOU WELL.', 'WEAR IT IN GOOD HEALTH.', 'BETTER THAN WHAT YOU HAD.'])
+          : pick(ctx.tick(), ['MIND THE EDGE.', 'GOOD STEEL, THAT.', 'USE IT WELL.']);
+        this.arms();
+      } };
+    });
+    opts.push({ label: 'BACK', act: () => this.menu(pick(p.seed, ['ANYTHING ELSE?', 'WELL?'])) });
+    const said = this.armsSaid ?? (p.job === 'smith' ? (city ? 'THE FINEST IN THE LAND. HAVE A LOOK.' : "IT'S HONEST WORK. HAVE A LOOK.") : 'FROM FAR AWAY, SOME OF IT.');
+    this.armsSaid = null;
+    this.show(`${said} (YOU HAVE ${bag.coins} COINS)`, opts);
+  }
+
+  // A smith mends anything worn back to as good as new.
+  mend() {
+    const ctx = this.ctx, p = ctx.person, bag = ctx.bag, g = bag.gear;
+    const worn = g.items.filter((t) => mendCost(t) > 0);
+    const cost = (t) => price(ctx, mendCost(t));
+    const fix = (list) => {
+      const total = list.reduce((n, t) => n + cost(t), 0);
+      if (!list.length || bag.coins < total) return;
+      bag.coins -= total;
+      for (const t of list) t.d = ARMS[t.id].max;
+      ctx.changed?.();
+      this.mendSaid = pick(ctx.tick(), ['GOOD AS NEW.', 'THERE. IT WILL HOLD.', 'TOOK SOME DOING, THAT.']);
+      this.mend();
+    };
+    const opts = worn.map((t) => ({ label: `${ARMS[t.id].name} ${condition(t)}%`, right: `${cost(t)}`, dim: bag.coins < cost(t), act: () => fix([t]) }));
+    if (worn.length > 1) {
+      const all = worn.reduce((n, t) => n + cost(t), 0);
+      opts.unshift({ label: 'MEND EVERYTHING', right: `${all}`, dim: bag.coins < all, act: () => fix(worn) });
+    }
+    opts.push({ label: 'BACK', act: () => this.menu(pick(p.seed, ['ANYTHING ELSE?', 'WELL?'])) });
+    const said = this.mendSaid ?? (worn.length ? 'LET ME SEE IT. I CAN FIX THAT.' : 'NOTHING OF YOURS NEEDS MENDING.');
+    this.mendSaid = null;
+    this.show(`${said} (YOU HAVE ${bag.coins} COINS)`, opts);
+  }
+
+  // Sell what you don't have in hand or on.
+  sellArms() {
+    const ctx = this.ctx, p = ctx.person, bag = ctx.bag, g = bag.gear;
+    const k = p.good < -0.3 ? 0.7 : 1;
+    const opts = [];
+    g.items.forEach((t, i) => {
+      if (i === g.hand || i === g.worn) return;
+      const gets = Math.max(1, Math.round(sellValue(t) * k));
+      opts.push({ label: `SELL ${ARMS[t.id].name} ${condition(t)}%`, right: `+${gets}`, act: () => {
+        g.remove(g.items.indexOf(t));
+        bag.coins += gets;
+        ctx.changed?.();
+        this.sellSaid = pick(ctx.tick(), ['I CAN USE THAT.', 'DONE.', "I'LL FIND SOMEONE FOR IT."]);
+        this.sellArms();
+      } });
+    });
+    opts.push({ label: 'BACK', act: () => this.menu(pick(p.seed, ['ANYTHING ELSE?', 'WELL?'])) });
+    const said = this.sellSaid ?? (opts.length > 1 ? 'WHAT HAVE YOU GOT?' : 'NOT WHAT YOU HOLD OR WEAR. PUT IT AWAY FIRST.');
+    this.sellSaid = null;
     this.show(`${said} (YOU HAVE ${bag.coins} COINS)`, opts);
   }
 
@@ -398,7 +476,7 @@ function whoAmI(ctx) {
     fisher: 'I FISH. THE RIVER GIVES, WHEN IT WANTS TO.',
     miner: 'I DIG. ORE, COAL, WHATEVER THE HILL GIVES UP.',
     woodcutter: 'I CUT WOOD. SOMEONE HAS TO KEEP THE FIRES GOING.',
-    smith: 'I KEEP THE FORGE. TOOLS, NAILS, THE ODD BLADE.',
+    smith: 'I KEEP THE FORGE. BLADES AND ARMOUR, AND I MEND WHAT YOU BREAK.',
     innkeeper: 'I KEEP THE INN. ALE, STEW, A BED IF YOU PAY.',
     priest: 'I KEEP THE CHAPEL, AND PRAY FOR SOULS. YOURS TOO.',
     miller: 'I GRIND THE GRAIN AT THE MILL.',
